@@ -5,12 +5,13 @@
   "packageManager": "pnpm@10.23.0",
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate --schema prisma/schema.prisma && prisma generate --schema prisma/schema.local.prisma && prisma db push --schema prisma/schema.prisma && next build",
+    "build": "prisma generate --schema prisma/schema.prisma && prisma generate --schema prisma/schema.local.prisma && pnpm run db:deploy && next build",
     "start": "next start",
     "lint": "node ./node_modules/eslint/bin/eslint.js",
     "db:generate": "prisma generate --schema prisma/schema.prisma && prisma generate --schema prisma/schema.local.prisma",
     "db:push": "prisma db push --schema prisma/schema.local.prisma",
     "db:push:prod": "prisma db push --schema prisma/schema.prisma",
+    "db:deploy": "prisma db push --schema prisma/schema.prisma",
     "user:grant-admin": "node scripts/grant-admin.mjs"
   },
   "dependencies": {

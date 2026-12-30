@@ -3,6 +3,7 @@ import { createCipheriv, createHash, pbkdf2Sync, randomBytes } from "node:crypto
 import { test } from "node:test";
 import Database from "better-sqlite3";
 import { parseBackup } from "./parse";
+import { keysForImport } from "./shared";
 
 const sampleKey = randomBytes(18).toString("hex");
 const settings = JSON.stringify({
@@ -144,6 +145,10 @@ test("Light backup exports restore protocol, credentials, order, and model setti
   assert.equal(first.input.keys[0].secret, sampleKey);
   assert.equal(first.input.keys[0].note, "team");
   assert.equal(first.input.models[0], "gpt-image-2.6-sunburst");
+  const restoredKeys = keysForImport(first.input.keys);
+  assert.equal(restoredKeys[0].id, undefined);
+  assert.equal(restoredKeys[0].secret, sampleKey);
+  assert.equal(restoredKeys[0].note, "team");
   const second = parsed.entries[1];
   assert.ok("input" in second);
   assert.equal(second.input.enabled, false);

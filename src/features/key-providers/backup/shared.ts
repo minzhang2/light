@@ -7,6 +7,14 @@ export type Row = Record<string, unknown>;
 export type Candidate = { input: ProviderInput } | { reason: string };
 export type ParsedBackup = { source: "CC Switch" | "Magpie" | "Light"; entries: Candidate[] };
 
+export function keysForImport(keys: ProviderInput["keys"]): ProviderInput["keys"] {
+  return keys.map((key) => {
+    const importedKey = { ...key };
+    delete importedKey.id;
+    return importedKey;
+  });
+}
+
 export function object(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 }

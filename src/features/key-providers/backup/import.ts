@@ -7,7 +7,7 @@ import { ProviderError } from "../input";
 import { orderKey, readOrder } from "../provider-order";
 import { providerData, readProviderKeys } from "../service";
 import type { BackupPreview, ProviderInput } from "../types";
-import type { ParsedBackup } from "./shared";
+import { keysForImport, type ParsedBackup } from "./shared";
 
 type Existing = { protocol: string; baseUrl: string; credentials: Prisma.JsonValue };
 
@@ -39,7 +39,8 @@ function planImport(backup: ParsedBackup, existing: Existing[]) {
     known.add("");
     for (const key of keys) if (key.secret) known.add(key.secret);
     const id = "row-" + index;
-    inputs.set(id, { ...input, keys });
+    // Backup key IDs belong to the source database. Generate fresh IDs on import.
+    inputs.set(id, { ...input, keys: keysForImport(keys) });
     items.push({
       id, name: input.name, host: new URL(input.baseUrl).host, protocol: input.protocol,
       modelCount: input.models.length, keyCount: keys.length, enabled: input.enabled,
