@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import type { ChatSessionListItem } from "@/features/chat/types";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import {
   TooltipContent,
   TooltipProvider,
 } from "@/components/ui/tooltip";
+import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 
 function groupSessions(sessions: ChatSessionListItem[]) {
@@ -55,16 +56,19 @@ export function ChatHistoryList({
   activeSessionId,
   onNewChat,
   onSessionSelect,
+  onSessionDeleted,
   refreshKey = 0,
 }: {
   activeSessionId: string | null;
   onNewChat: () => void;
   onSessionSelect: (id: string) => void;
+  onSessionDeleted: (id: string) => void;
   refreshKey?: number;
 }) {
   const [sessions, setSessions] = useState<ChatSessionListItem[]>([]);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const { toast } = useToast();
   const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
@@ -74,14 +78,15 @@ export function ChatHistoryList({
       setIsInitialLoading(!hasLoadedOnceRef.current);
       try {
         const res = await fetch("/api/chat/sessions", { cache: "no-store" });
-        if (!res.ok || cancelled) {
-          return;
-        }
+        if (cancelled) return;
+        if (!res.ok) throw new Error();
 
         const data = (await res.json()) as ChatSessionListItem[];
         if (!cancelled) {
           setSessions(data);
         }
+      } catch {
+        if (!cancelled) toast({ tone: "error", message: "加载历史会话失败，请稍后重试。" });
       } finally {
         if (!cancelled) {
           hasLoadedOnceRef.current = true;
@@ -95,7 +100,7 @@ export function ChatHistoryList({
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [refreshKey, toast]);
 
   async function handleDelete(id: string, e: React.MouseEvent) {
     e.stopPropagation();
@@ -106,17 +111,20 @@ export function ChatHistoryList({
     if (!pendingDeleteId) return;
     const id = pendingDeleteId;
     setPendingDeleteId(null);
-    await fetch(`/api/chat/sessions/${id}`, { method: "DELETE" });
-    setSessions((prev) => prev.filter((s) => s.id !== id));
-    if (id === activeSessionId) {
-      onNewChat();
+    try {
+      const response = await fetch(`/api/chat/sessions/${id}`, { method: "DELETE" });
+      if (!response.ok) throw new Error();
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      onSessionDeleted(id);
+    } catch {
+      toast({ tone: "error", message: "删除会话失败，请稍后重试。" });
     }
   }
 
-  const groups = groupSessions(sessions);
+  const groups = useMemo(() => groupSessions(sessions), [sessions]);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       <div className="p-3">
         <Button
           variant="outline"
@@ -128,7 +136,7 @@ export function ChatHistoryList({
           新建对话
         </Button>
       </div>
-      <div className="flex-1 overflow-y-auto px-2 pb-4">
+      <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
         {isInitialLoading && (
           <p className="px-2 py-4 text-center text-xs text-muted-foreground">加载中...</p>
         )}
@@ -139,11 +147,12 @@ export function ChatHistoryList({
           <div key={group.label} className="mb-3">
             <p className="px-2 py-1 text-xs font-medium text-muted-foreground">{group.label}</p>
             {group.items.map((s) => (
-              <button
+              <Button
+                variant="ghost"
                 key={s.id}
                 onClick={() => onSessionSelect(s.id)}
                 className={cn(
-                  "group flex w-full items-center gap-2 rounded-md my-1 px-2 py-1.5 text-left text-sm hover:bg-accent",
+                  "group my-1 flex h-auto w-full items-center gap-2 rounded-md border-0 px-2 py-1.5 text-left text-sm font-normal hover:bg-accent",
                   s.id === activeSessionId && "bg-accent font-medium",
                 )}
               >
@@ -171,7 +180,7 @@ export function ChatHistoryList({
                     <TooltipContent side="top">删除对话</TooltipContent>
                   </Tooltip>
                 </TooltipProvider>
-              </button>
+              </Button>
             ))}
           </div>
         ))}

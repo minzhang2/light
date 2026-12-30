@@ -1,11 +1,17 @@
-import type { ChatKeyOption, ChatMessageInput, ChatSessionDetail } from "@/features/chat/types";
+import { imageSource } from "@/features/chat/image-message";
+import type { ChatHistoryMessage, ChatKeyOption, ChatMessageInput, ChatSessionDetail } from "@/features/chat/types";
 import type { ChatMessage } from "./types";
 
-export function getMessagesForRequest(messages: ChatMessageInput[]) {
-  return messages.map((item) => ({
-    role: item.role,
-    content: item.content,
-  }));
+export function getMessagesForRequest(messages: ChatHistoryMessage[]): ChatMessageInput[] {
+  return messages
+    .filter((message) => message.role !== "error")
+    .filter((message) => !imageSource(message))
+    .map(({ role, content }) => ({ role, content }));
+}
+
+export function withoutMessage(messages: ChatMessage[], index: number) {
+  const hasError = messages[index]?.role === "user" && messages[index + 1]?.role === "error";
+  return [...messages.slice(0, index), ...messages.slice(index + (hasError ? 2 : 1))];
 }
 
 export function formatAttachmentNames(files: File[]) {
@@ -19,7 +25,9 @@ export function buildUserMessagePreview(content: string, files: File[]) {
     return trimmed;
   }
 
-  const summary = files.map((file) => `- ${file.name}`).join("\n");
+  const summary = files
+    .map((file) => `- ${file.name} (${file.type || "application/octet-stream"})`)
+    .join("\n");
 
   if (!trimmed) {
     return `[本次临时附件]\n${summary}`;

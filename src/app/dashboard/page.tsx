@@ -43,7 +43,7 @@ async function DashboardPageContent({
             href="/dashboard/chat"
             icon={<MessageCircleIcon className="h-5 w-5" />}
             title="聊天"
-            description="直接使用已验证的 key 和模型发起多轮对话。"
+            description="使用已启用的供应商和模型发起多轮对话。"
           />
           <QuickLink
             href="/dashboard/notes"
@@ -55,7 +55,7 @@ async function DashboardPageContent({
             href="/dashboard/keys"
             icon={<KeyRoundIcon className="h-5 w-5" />}
             title="Key 管理"
-            description="导入、搜索、测试和导出 Claude / Codex key。"
+            description="管理 AI 供应商、模型和 API Key。"
           />
           <QuickLink
             href="/dashboard/mail"

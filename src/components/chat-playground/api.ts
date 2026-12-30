@@ -1,4 +1,4 @@
-import type { ChatMessageInput } from "@/features/chat/types";
+import type { ChatHistoryMessage, ChatMessageInput } from "@/features/chat/types";
 
 export async function createSession(data: {
   title: string;
@@ -25,6 +25,7 @@ export async function sendChatMessage(data: {
   messages: ChatMessageInput[];
   sessionId: string | null;
   files?: File[];
+  retryIndex?: number;
   signal?: AbortSignal;
 }) {
   const formData = new FormData();
@@ -34,6 +35,10 @@ export async function sendChatMessage(data: {
 
   if (data.sessionId) {
     formData.set("sessionId", data.sessionId);
+  }
+
+  if (data.retryIndex !== undefined) {
+    formData.set("retryIndex", String(data.retryIndex));
   }
 
   if (data.files) {
@@ -68,12 +73,12 @@ export async function sendChatMessage(data: {
 
 export async function updateSessionMessages(
   sessionId: string,
-  messages: ChatMessageInput[],
+  messages: ChatHistoryMessage[],
 ) {
   const response = await fetch(`/api/chat/sessions/${sessionId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify({ messages: messages.map(({ role, content }) => ({ role, content })) }),
   });
 
   if (!response.ok) {

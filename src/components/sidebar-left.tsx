@@ -35,16 +35,16 @@ export function SidebarLeft({
           isActive: pathname.startsWith("/dashboard/chat"),
         },
         {
-          title: "笔记",
-          url: "/dashboard/notes",
-          icon: <FileTextIcon />,
-          isActive: pathname.startsWith("/dashboard/notes"),
-        },
-        {
           title: "Key 管理",
           url: "/dashboard/keys",
           icon: <KeyRoundIcon />,
           isActive: pathname.startsWith("/dashboard/keys"),
+        },
+        {
+          title: "笔记",
+          url: "/dashboard/notes",
+          icon: <FileTextIcon />,
+          isActive: pathname.startsWith("/dashboard/notes"),
         },
       ],
     },

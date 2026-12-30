@@ -50,11 +50,6 @@ const REASONING_MODEL_PATTERNS = [
   /\bqwq/i,
 ];
 
-const RESPONSES_FIRST_MODEL_PATTERNS = [
-  ...REASONING_MODEL_PATTERNS,
-  /\b(?:gpt|o)\S*-pro\b/i,
-];
-
 const VERSION_SEGMENT_REGEX = /^v\d+(?:[a-z]+)?$/i;
 
 function joinBaseUrl(baseUrl: string, path: string) {
@@ -73,7 +68,7 @@ function endsWithVersionSegment(baseUrl: string) {
   }
 }
 
-function buildRelativePaths(baseUrl: string, route: string) {
+export function buildRelativePaths(baseUrl: string, route: string) {
   const paths = endsWithVersionSegment(baseUrl)
     ? [route]
     : [`v1/${route}`, route];
@@ -142,37 +137,15 @@ export function parseOpenAiModelDirective(model: string): {
   return { modelId: trimmed };
 }
 
-export function prefersOpenAiResponsesApi(model: string) {
-  return RESPONSES_FIRST_MODEL_PATTERNS.some((pattern) => pattern.test(model));
-}
-
 export function resolveOpenAiRequestTargets(
   baseUrl: string,
-  model: string,
+  protocol: "openai" | "responses",
 ): OpenAiRequestTarget[] {
-  const modes: OpenAiRequestMode[] = prefersOpenAiResponsesApi(model)
-    ? ["responses", "chat_completions"]
-    : ["chat_completions", "responses"];
-  const candidates: OpenAiRequestTarget[] = [];
-  const seen = new Set<string>();
-
-  for (const mode of modes) {
-    const route = mode === "responses" ? "responses" : "chat/completions";
-
-    for (const path of buildRelativePaths(baseUrl, route)) {
-      const url = joinBaseUrl(baseUrl, path);
-      const key = `${mode}:${url.toString()}`;
-
-      if (seen.has(key)) {
-        continue;
-      }
-
-      seen.add(key);
-      candidates.push({ mode, path, url });
-    }
-  }
-
-  return candidates;
+  const mode = protocol === "responses" ? "responses" : "chat_completions";
+  const route = mode === "responses" ? "responses" : "chat/completions";
+  return buildRelativePaths(baseUrl, route).map((path) => ({
+    mode, path, url: joinBaseUrl(baseUrl, path),
+  }));
 }
 
 export function convertChatMessagesToResponsesInput(

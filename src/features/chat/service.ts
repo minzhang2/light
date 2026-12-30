@@ -1,18 +1,24 @@
 import { prisma } from "@/lib/prisma";
-import type { ManagedKeyListItem } from "@/features/managed-keys/types";
-import { getSupportedProviderMap } from "@/features/managed-keys/provider-support";
+import { composerModels } from "@/features/key-providers/models";
+import { withChatKey } from "./service/key-limits";
+import { requestImage } from "./service/image-request";
+import { parseCatalog, ProviderError } from "@/features/key-providers/input";
+import { readProviderKeys, readProviderModels } from "@/features/key-providers/service";
+import { requestChatProvider } from "./service/provider-request";
 import {
   extractAnthropicText,
   extractOpenAiText,
 } from "@/lib/provider-response-parser";
 import {
   buildOpenAiRequestBody,
+  buildRelativePaths,
   resolveOpenAiRequestTargets,
   type OpenAiChatMessage,
 } from "@/lib/openai-compatible";
 import type {
   ChatAttachmentInput,
   ChatCompletionResult,
+  ChatHistoryMessage,
   ChatKeyOption,
   ChatMessageInput,
   ChatSessionDetail,
@@ -20,8 +26,6 @@ import type {
 } from "@/features/chat/types";
 import {
   joinBaseUrl,
-  dedupeModels,
-  parseStringArray,
   normalizeChatMessages,
   isImageMimeType,
   isPdfMimeType,
@@ -104,7 +108,7 @@ function buildAnthropicMessages(
       continue;
     }
 
-    throw new Error(`当前模型暂不支持文件类型：${attachment.name}`);
+    throw new ProviderError(`当前模型暂不支持文件类型：${attachment.name}`);
   }
 
   if (contentBlocks.length === 0) {
@@ -186,8 +190,8 @@ function extractErrorMessage(payload: unknown) {
   }
 
   if ("error" in payload && payload.error && typeof payload.error === "object") {
-    const error = payload.error as { message?: string };
-    return error.message ?? null;
+    const error = payload.error as { message?: unknown };
+    if (typeof error.message === "string") return error.message;
   }
 
   if ("message" in payload && typeof payload.message === "string") {
@@ -206,31 +210,9 @@ type ParsedProviderResponse = {
   format: ProviderResponseFormat;
 };
 
-function formatProviderRawText(rawText: string, limit = 600) {
-  const normalized = rawText.replace(/\s+/g, " ").trim();
-
-  if (!normalized) {
-    return "";
-  }
-
-  return normalized.length > limit
-    ? `${normalized.slice(0, limit)}...`
-    : normalized;
-}
-
-function appendProviderRawText(message: string, response: ParsedProviderResponse) {
-  const snippet = formatProviderRawText(response.rawText);
-
-  if (!snippet) {
-    return message;
-  }
-
-  return `${message} 上游返回：${snippet}`;
-}
-
-async function parseProviderResponse(response: Response): Promise<ParsedProviderResponse> {
+async function parseProviderResponse(response: Response, secret: string): Promise<ParsedProviderResponse> {
   const contentType = response.headers.get("content-type");
-  const rawText = (await response.text().catch(() => "")).trim();
+  const rawText = (await response.text().catch(() => "")).replaceAll(secret, "••••••••").trim();
 
   if (!rawText) {
     return {
@@ -323,214 +305,137 @@ function buildEmptyProviderResponseMessage(
   const providerLabel = protocol === "anthropic" ? "Claude" : "Codex";
 
   if (response.format === "empty") {
-    return appendProviderRawText(`${providerLabel} 接口返回了空响应体，请先重新测试 key。`, response);
+    return `${providerLabel} 接口返回了空响应体，请检查供应商的接口地址和协议。`;
   }
 
   if (response.format === "event-stream") {
-    return appendProviderRawText(`${providerLabel} 接口返回了流式响应，但未解析出文本内容，请先重新测试 key。`, response);
+    return `${providerLabel} 接口返回了流式响应，但未解析出文本内容，请检查供应商的接口地址和协议。`;
   }
 
   if (response.format === "text") {
-    const message = response.contentType?.startsWith("text/plain")
-      ? `${providerLabel} 接口返回了纯文本响应，但内容为空，请先重新测试 key。`
-      : `${providerLabel} 接口返回格式无法识别（${response.contentType ?? "unknown"}），请先重新测试 key。`;
-
-    return appendProviderRawText(message, response);
+    return response.contentType?.startsWith("text/plain")
+      ? `${providerLabel} 接口返回了纯文本响应，但内容为空，请检查供应商的接口地址和协议。`
+      : `${providerLabel} 接口返回格式无法识别（${response.contentType ?? "unknown"}），请检查供应商的接口地址和协议。`;
   }
 
-  return appendProviderRawText(
-    `${providerLabel} 接口返回成功，但未解析出文本内容，请先重新测试 key。`,
-    response,
-  );
+  return `${providerLabel} 接口返回成功，但未解析出文本内容，请检查供应商的接口地址和协议。`;
 }
 
-function buildProviderRequestErrorMessage(
-  response: ParsedProviderResponse,
-  status: number,
-  fallback: string,
-) {
-  const baseMessage = extractErrorMessage(response.payload) ?? fallback;
-  return appendProviderRawText(baseMessage, response);
+function buildProviderRequestErrorMessage(response: ParsedProviderResponse, status: number) {
+  const message = extractErrorMessage(response.payload)?.trim();
+  return message ? message.slice(0, 600) : `聊天请求失败（HTTP ${status}）`;
 }
 
-function getSupportedTags(message: string | null) {
-  return getSupportedProviderMap(message);
-}
+export async function listChatKeyOptions(ownerId: string): Promise<ChatKeyOption[]> {
+  const providers = await prisma.keyProvider.findMany({
+    where: { ownerId, deletedAt: null, enabled: true },
+    select: { id: true, name: true, models: true, modelCatalog: true, protocol: true },
+    orderBy: { name: "asc" },
+  });
+  return providers.flatMap((provider): ChatKeyOption[] => {
+    const options = composerModels(readProviderModels(provider.models), parseCatalog(provider.modelCatalog), provider.protocol);
+    const [defaultModel] = options.models;
+    if (!defaultModel) return [];
 
-function isClaudeModel(model: string) {
-  return /(claude|sonnet|opus|haiku)/i.test(model);
-}
-
-function pickRequestProtocol(input: {
-  model: string;
-  tags: { anthropic: boolean; openai: boolean };
-}) {
-  const { tags } = input;
-
-  if (tags.anthropic && !tags.openai) {
-    return "anthropic" as const;
-  }
-
-  if (tags.openai && !tags.anthropic) {
-    return "openai" as const;
-  }
-
-  if (tags.anthropic && tags.openai) {
-    return isClaudeModel(input.model) ? "anthropic" : "openai";
-  }
-
-  return null;
-}
-
-export function toChatKeyOption(key: ManagedKeyListItem): ChatKeyOption | null {
-  if (!key.isTestable) {
-    return null;
-  }
-
-  if (key.lastTestStatus !== "success") {
-    return null;
-  }
-
-  const models = dedupeModels(key.model, key.availableModels);
-  const defaultModel = models[0];
-
-  if (!defaultModel) {
-    return null;
-  }
-
-  const supportedTags = getSupportedTags(key.lastTestMessage);
-  const supportsClaude = supportedTags.anthropic;
-  const supportsCodex = supportedTags.openai;
-
-  return {
-    id: key.id,
-    name: key.name,
-    group: key.group,
-    supportsClaude,
-    supportsCodex,
-    models,
-    defaultModel,
-  };
+    return [{
+      id: provider.id,
+      name: provider.name,
+      ...options,
+      defaultModel,
+    }];
+  });
 }
 
 export async function createChatCompletion(input: {
+  ownerId: string;
   keyId: string;
   model: string;
   messages: ChatMessageInput[];
   attachments?: ChatAttachmentInput[];
   signal?: AbortSignal;
 }): Promise<ChatCompletionResult> {
-  const key = await prisma.managedKey.findUnique({
-    where: { id: input.keyId },
-    select: {
-      id: true,
-      name: true,
-      isTestable: true,
-      baseUrl: true,
-      secret: true,
-      model: true,
-      availableModels: true,
-      lastTestStatus: true,
-      lastTestMessage: true,
-    },
+  const key = await prisma.keyProvider.findUnique({
+    where: { id: input.keyId, ownerId: input.ownerId, deletedAt: null },
   });
-
-  if (!key) {
-    throw new Error("未找到对应的 key。");
-  }
-
-  if (key.lastTestStatus !== "success") {
-    throw new Error("当前 key 尚未通过可用性测试。");
-  }
-
-  if (!key.isTestable) {
-    throw new Error("当前 key 已禁用测试，不可用于聊天。");
-  }
+  if (!key) throw new ProviderError("未找到对应的供应商。");
+  if (!key.enabled) throw new ProviderError("当前供应商已停用。");
 
   const messages = normalizeChatMessages(input.messages);
   const attachments = input.attachments ?? [];
 
   if (messages.length === 0) {
-    throw new Error("至少需要一条有效消息。");
+    throw new ProviderError("至少需要一条有效消息。");
   }
 
-  const allowedModels = dedupeModels(
-    key.model,
-    parseStringArray(key.availableModels),
-  );
+  const allowed = composerModels(readProviderModels(key.models), parseCatalog(key.modelCatalog), key.protocol);
 
-  if (!allowedModels.includes(input.model)) {
-    throw new Error("当前模型不属于所选 key 的可用模型。");
+  if (!allowed.models.includes(input.model)) {
+    throw new ProviderError("当前模型不属于所选 key 的可用模型。");
   }
 
-  const timeoutSignal = AbortSignal.timeout(30000);
-  const requestSignal = input.signal
-    ? AbortSignal.any([input.signal, timeoutSignal])
-    : timeoutSignal;
-  const supportedTags = getSupportedTags(key.lastTestMessage);
-  const requestProtocol = pickRequestProtocol({
-    model: input.model,
-    tags: supportedTags,
-  });
-
-  if (!requestProtocol) {
-    throw new Error("当前 key 未识别到可用标签，请先重新测试。");
-  }
-
-  if (requestProtocol === "anthropic") {
-    const requestMessages = buildAnthropicMessages(messages, attachments);
-
-    const response = await fetch(joinBaseUrl(key.baseUrl, "/v1/messages"), {
-      method: "POST",
-      headers: {
-        "anthropic-version": "2023-06-01",
-        authorization: `Bearer ${key.secret}`,
-        "content-type": "application/json",
-        "x-api-key": key.secret,
-      },
-      body: JSON.stringify({
-        model: input.model,
-        max_tokens: 2048,
-        messages: requestMessages,
-      }),
-      signal: requestSignal,
-    });
-
-    const providerResponse = await parseProviderResponse(response);
-
-    if (!response.ok) {
-      throw new Error(
-        buildProviderRequestErrorMessage(
-          providerResponse,
-          response.status,
-          `聊天请求失败（HTTP ${response.status}）`,
-        ),
-      );
+  return withChatKey(key.id, readProviderKeys(key.credentials), async (credential, recordUsage) => {
+    if (allowed.imageModels.includes(input.model)) {
+      const last = input.messages.at(-1);
+      const content = await requestImage({
+        baseUrl: key.baseUrl, secret: credential.secret, model: input.model,
+        prompt: last?.role === "user" ? last.content.trim() : "",
+        editOnly: allowed.editModels.includes(input.model), attachments, signal: input.signal, recordUsage,
+      });
+      return { content, model: input.model, keyName: key.name };
     }
 
-    const content = extractProviderContent(providerResponse, "anthropic");
+    const timeoutSignal = AbortSignal.timeout(30000);
+    const requestSignal = input.signal
+      ? AbortSignal.any([input.signal, timeoutSignal])
+      : timeoutSignal;
+    if (key.protocol === "anthropic") {
+      const requestMessages = buildAnthropicMessages(messages, attachments);
 
-    if (!content) {
-      throw new Error(buildEmptyProviderResponseMessage(providerResponse, "anthropic"));
-    }
-
-    return {
-      content,
-      model: input.model,
-      keyName: key.name,
-    };
-  }
-
-  const requestMessages = buildOpenAiMessages(messages, attachments);
-  const requestTargets = resolveOpenAiRequestTargets(key.baseUrl, input.model);
-  let lastErrorMessage = "聊天请求失败，请稍后再试。";
-
-  for (const target of requestTargets) {
-    try {
-      const response = await fetch(target.url, {
-        method: "POST",
+      const paths = buildRelativePaths(key.baseUrl, "messages");
+      const send = (path: string) => requestChatProvider(joinBaseUrl(key.baseUrl, path), {
         headers: {
-          authorization: `Bearer ${key.secret}`,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "x-api-key": credential.secret,
+        },
+        body: JSON.stringify({
+          model: input.model,
+          max_tokens: 2048,
+          messages: requestMessages,
+        }),
+        signal: requestSignal,
+      });
+      let response = await send(paths[0]);
+      if (paths[1] && [404, 405].includes(response.status)) response = await send(paths[1]);
+
+      const providerResponse = await parseProviderResponse(response, credential.secret);
+
+      if (!response.ok) {
+        throw new ProviderError(buildProviderRequestErrorMessage(providerResponse, response.status));
+      }
+
+      recordUsage(providerResponse.payload);
+      const content = extractProviderContent(providerResponse, "anthropic");
+
+      if (!content) {
+        throw new ProviderError(buildEmptyProviderResponseMessage(providerResponse, "anthropic"));
+      }
+
+      return {
+        content,
+        model: input.model,
+        keyName: key.name,
+      };
+    }
+
+    const requestMessages = buildOpenAiMessages(messages, attachments);
+    const requestTargets = resolveOpenAiRequestTargets(key.baseUrl, key.protocol === "responses" ? "responses" : "openai");
+    let lastErrorMessage = "聊天请求失败，请稍后再试。";
+
+    for (const target of requestTargets) {
+      const response = await requestChatProvider(target.url, {
+        headers: {
+          authorization: `Bearer ${credential.secret}`,
           "content-type": "application/json",
         },
         body: JSON.stringify(
@@ -542,23 +447,17 @@ export async function createChatCompletion(input: {
         ),
         signal: requestSignal,
       });
-
-      const providerResponse = await parseProviderResponse(response);
+      const providerResponse = await parseProviderResponse(response, credential.secret);
       const isHtmlResponse = providerResponse.contentType?.includes("text/html");
-
       if (!response.ok) {
-        lastErrorMessage = buildProviderRequestErrorMessage(
-          providerResponse,
-          response.status,
-          `聊天请求失败（HTTP ${response.status}）`,
-        );
-        continue;
+        lastErrorMessage = buildProviderRequestErrorMessage(providerResponse, response.status);
+        if ([404, 405].includes(response.status)) continue;
+        break;
       }
-
+      recordUsage(providerResponse.payload);
       const content = isHtmlResponse
         ? ""
         : extractProviderContent(providerResponse, "openai");
-
       if (!content) {
         lastErrorMessage = buildEmptyProviderResponseMessage(
           providerResponse,
@@ -566,19 +465,15 @@ export async function createChatCompletion(input: {
         );
         continue;
       }
-
       return {
         content,
         model: input.model,
         keyName: key.name,
       };
-    } catch (error) {
-      lastErrorMessage =
-        error instanceof Error ? error.message : "聊天请求失败，请稍后再试。";
     }
-  }
 
-  throw new Error(lastErrorMessage);
+    throw new ProviderError(lastErrorMessage);
+  });
 }
 
 export function describeChatAttachmentsForStorage(attachments: ChatAttachmentInput[]) {
@@ -619,7 +514,7 @@ export async function getChatSession(id: string, userId: string): Promise<ChatSe
     where: { id, userId },
     include: {
       messages: {
-        orderBy: { createdAt: "asc" },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: { id: true, role: true, content: true },
       },
     },
@@ -637,7 +532,7 @@ export async function getChatSession(id: string, userId: string): Promise<ChatSe
     updatedAt: session.updatedAt.toISOString(),
     messages: session.messages.map((m) => ({
       id: m.id,
-      role: m.role as "user" | "assistant",
+      role: m.role as ChatHistoryMessage["role"],
       content: m.content,
     })),
   };
@@ -675,25 +570,41 @@ export async function deleteChatSession(id: string, userId: string): Promise<voi
   await prisma.chatSession.delete({ where: { id, userId } });
 }
 
-export async function appendChatMessages(
+export async function appendChatMessage(
   sessionId: string,
-  messages: Array<{ role: "user" | "assistant"; content: string }>,
+  userId: string,
+  message: ChatHistoryMessage,
+  retryIndex?: number,
 ): Promise<void> {
-  await prisma.$transaction([
-    prisma.chatMessage.createMany({
-      data: messages.map((m) => ({ sessionId, role: m.role, content: m.content })),
-    }),
-    prisma.chatSession.update({
-      where: { id: sessionId },
+  await prisma.$transaction(async (tx) => {
+    await tx.chatSession.update({
+      where: { id: sessionId, userId },
       data: { updatedAt: new Date() },
-    }),
-  ]);
+    });
+
+    // A retry moves the original question to the end and replaces its error.
+    if (retryIndex !== undefined && message.role === "user") {
+      const [original, next] = await tx.chatMessage.findMany({
+        where: { sessionId },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        skip: retryIndex,
+        take: 2,
+        select: { id: true, role: true, content: true },
+      });
+      if (original?.role === "user" && original.content === message.content && next?.role !== "assistant") {
+        const ids = next?.role === "error" ? [original.id, next.id] : [original.id];
+        await tx.chatMessage.deleteMany({ where: { sessionId, id: { in: ids } } });
+      }
+    }
+
+    await tx.chatMessage.create({ data: { sessionId, ...message } });
+  });
 }
 
 export async function replaceChatMessages(
   sessionId: string,
   userId: string,
-  messages: Array<{ role: "user" | "assistant"; content: string }>,
+  messages: ChatHistoryMessage[],
 ): Promise<void> {
   await prisma.chatSession.findUniqueOrThrow({ where: { id: sessionId, userId }, select: { id: true } });
 

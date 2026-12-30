@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 type ToastTone = "success" | "error" | "info";
 
 type ToastInput = {
+  id?: string;
   message: string;
   tone?: ToastTone;
   duration?: number;
@@ -62,10 +63,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
-  const toast = useCallback(({ duration = 2400, tone = "info", ...input }: ToastInput) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-    setToasts((current) => [...current, { id, duration, tone, ...input }]);
+  const toast = useCallback(({ id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, duration = 2400, tone = "info", ...input }: ToastInput) => {
+    setToasts((current) => [...current.filter((item) => item.id !== id), { id, duration, tone, ...input }]);
     return id;
   }, []);
 
@@ -74,7 +73,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed top-4 left-1/2 z-50 flex w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2">
+      {/* Keep the live region mounted above dialogs, including while a modal marks the page inert. */}
+      <div aria-live="polite" data-slot="toast-viewport"
+        className="pointer-events-none fixed top-4 left-1/2 z-[100] flex w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2">
         {toasts.map((item) => (
           <ToastView key={item.id} item={item} onDismiss={dismissToast} />
         ))}
@@ -95,17 +96,16 @@ function ToastView({
     const timer = window.setTimeout(() => onDismiss(item.id), item.duration);
 
     return () => window.clearTimeout(timer);
-  }, [item.duration, item.id, onDismiss]);
+  }, [item, onDismiss]);
 
   return (
     <div
       className={cn(
         "pointer-events-auto flex items-start gap-3 rounded-xl border px-3 py-2.5 shadow-lg backdrop-blur-sm",
-        "animate-in slide-in-from-bottom-2 fade-in-0 duration-200",
+        "animate-in slide-in-from-top-2 fade-in-0 duration-200",
         getToastToneClassName(item.tone ?? "info"),
       )}
       role="status"
-      aria-live="polite"
     >
       <ToastIcon tone={item.tone ?? "info"} />
       <p className="min-w-0 flex-1 text-sm leading-5 break-all">{item.message}</p>

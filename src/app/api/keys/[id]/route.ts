@@ -1,100 +1,26 @@
-import { NextResponse } from "next/server";
+import { readProviderBody, withProviderSession } from "@/features/key-providers/api";
+import { parseProviderInput, parseProviderMutation, ProviderError } from "@/features/key-providers/input";
+import { updateProvider } from "@/features/key-providers/service";
 
-import { duplicateManagedKey, removeManagedKey, updateManagedKey } from "@/features/managed-keys/service";
-import { getApiErrorMessage } from "@/lib/api-error";
-import type { ManagedKeyUpdateInput } from "@/features/managed-keys/types";
-import { getSessionOrNull } from "@/lib/auth/require-session";
+type Context = { params: Promise<{ id: string }> };
 
-export async function PATCH(
-  request: Request,
-  context: RouteContext<"/api/keys/[id]">,
-) {
-  const session = await getSessionOrNull();
-
-  if (!session?.user) {
-    return NextResponse.json({ message: "请先登录。" }, { status: 401 });
-  }
-
-  const { id } = await context.params;
-
-  try {
-    const payload = (await request.json()) as Partial<ManagedKeyUpdateInput>;
-    const key = await updateManagedKey(id, {
-      name: typeof payload.name === "string" ? payload.name : undefined,
-      secret: typeof payload.secret === "string" ? payload.secret : undefined,
-      baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : undefined,
-      model:
-        typeof payload.model === "string" || payload.model === null
-          ? payload.model
-          : undefined,
-      launchCommand:
-        payload.launchCommand === "claude" || payload.launchCommand === "codex"
-          ? payload.launchCommand
-          : payload.launchCommand === null
-            ? null
-            : undefined,
-      isTestable:
-        typeof payload.isTestable === "boolean" ? payload.isTestable : undefined,
-      isPinned: typeof payload.isPinned === "boolean" ? payload.isPinned : undefined,
-    });
-
-    return NextResponse.json({
-      message: "已更新该 key。",
-      key,
-    });
-  } catch (error) {
-    const message = getApiErrorMessage(error, "更新失败，请稍后再试。");
-
-    return NextResponse.json({ message }, { status: 400 });
-  }
+export function PATCH(request: Request, { params }: Context) {
+  return withProviderSession("update", async (user) => {
+    const { id } = await params;
+    const { value, updatedAt } = parseProviderMutation(await readProviderBody(request));
+    if (value.input !== undefined) {
+      return updateProvider(user.id, id, updatedAt, { input: parseProviderInput(value.input) });
+    }
+    if (typeof value.enabled !== "boolean") throw new ProviderError("缺少启用状态。");
+    return updateProvider(user.id, id, updatedAt, { enabled: value.enabled });
+  });
 }
 
-export async function POST(
-  _request: Request,
-  context: RouteContext<"/api/keys/[id]">,
-) {
-  const session = await getSessionOrNull();
-
-  if (!session?.user) {
-    return NextResponse.json({ message: "请先登录。" }, { status: 401 });
-  }
-
-  const { id } = await context.params;
-
-  try {
-    const result = await duplicateManagedKey(id);
-
-    return NextResponse.json({
-      message: "已复制当前 key。",
-      key: result.key,
-      keys: result.keys,
-    });
-  } catch (error) {
-    const message = getApiErrorMessage(error, "复制失败，请稍后再试。");
-    return NextResponse.json({ message }, { status: 400 });
-  }
-}
-
-export async function DELETE(
-  _request: Request,
-  context: RouteContext<"/api/keys/[id]">,
-) {
-  const session = await getSessionOrNull();
-
-  if (!session?.user) {
-    return NextResponse.json({ message: "请先登录。" }, { status: 401 });
-  }
-
-  const { id } = await context.params;
-  try {
-    const keys = await removeManagedKey(id);
-
-    return NextResponse.json({
-      message: "已删除该 key。",
-      keys,
-    });
-  } catch (error) {
-    const message = getApiErrorMessage(error, "删除失败，请稍后再试。");
-    return NextResponse.json({ message }, { status: 500 });
-  }
+export function DELETE(request: Request, { params }: Context) {
+  return withProviderSession("delete", async (user) => {
+    const { id } = await params;
+    const { updatedAt } = parseProviderMutation(await readProviderBody(request));
+    await updateProvider(user.id, id, updatedAt, { delete: true });
+    return null;
+  });
 }

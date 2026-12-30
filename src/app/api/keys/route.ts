@@ -1,21 +1,24 @@
-import { NextResponse } from "next/server";
+import { readProviderBody, withProviderSession } from "@/features/key-providers/api";
+import { parseProviderCreation } from "@/features/key-providers/input";
+import { createProvider, listProviders, reorderProviders } from "@/features/key-providers/service";
+import { parseOrderChange } from "@/features/key-providers/provider-order";
+import { providerSyncStatus } from "@/features/key-providers/sync";
 
-import { listManagedKeys } from "@/features/managed-keys/service";
-import { getApiErrorMessage } from "@/lib/api-error";
-import { getSessionOrNull } from "@/lib/auth/require-session";
+export function GET() {
+  return withProviderSession("list", async (user) => ({
+    ...await listProviders(user.id),
+    syncStatus: providerSyncStatus(user),
+  }));
+}
 
-export async function GET() {
-  const session = await getSessionOrNull();
+export function PATCH(request: Request) {
+  return withProviderSession("order", async (user) =>
+    reorderProviders(user.id, parseOrderChange(await readProviderBody(request))));
+}
 
-  if (!session?.user) {
-    return NextResponse.json({ message: "请先登录。" }, { status: 401 });
-  }
-
-  try {
-    const keys = await listManagedKeys();
-    return NextResponse.json({ keys });
-  } catch (error) {
-    const message = getApiErrorMessage(error, "获取 key 列表失败，请稍后重试。");
-    return NextResponse.json({ message }, { status: 500 });
-  }
+export function POST(request: Request) {
+  return withProviderSession("create", async (user) => {
+    const { provider, copyOf } = parseProviderCreation(await readProviderBody(request));
+    return createProvider(user.id, provider, copyOf);
+  }, 201);
 }

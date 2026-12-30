@@ -1,6 +1,6 @@
 /**
  * Provider response text extraction utilities
- * Shared by managed-keys and chat services
+ * Used by the chat service
  */
 
 export function extractTextFromValue(value: unknown): string {

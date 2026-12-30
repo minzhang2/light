@@ -21,7 +21,7 @@ const DEFAULT_NOTE_CONTENT = `
 <ul>
   <li><p><strong>聊天</strong>：选择可用 key 与模型，发起多轮对话，并保留历史记录。</p></li>
   <li><p><strong>笔记</strong>：使用富文本编辑器记录内容，支持自动保存、置顶、分享和预览。</p></li>
-  <li><p><strong>Key 管理</strong>：导入、搜索、测试和整理 Claude / Codex key。</p></li>
+  <li><p><strong>Key 管理</strong>：管理 AI 供应商、模型和 API Key。</p></li>
   <li><p><strong>临时邮箱</strong>：分配临时邮箱并接收验证码。</p></li>
   <li><p><strong>邀请码 / 管理后台</strong>：管理员可管理注册权限和用户角色。</p></li>
 </ul>

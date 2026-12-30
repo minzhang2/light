@@ -17,6 +17,7 @@ model User {
   role          String    @default("user")
   accounts      Account[]
   noteDocuments NoteDocument[]
+  keyProviders  KeyProvider[]
   sessions      Session[]
 
   createdAt DateTime @default(now())
@@ -25,6 +26,35 @@ model User {
   lastActiveAt DateTime?
 
   @@index([role])
+}
+
+/// Retained as an ignored storage table so existing installations are not
+/// dropped when the new provider schema is pushed. The application no longer
+/// reads or writes this legacy model.
+model ManagedKey {
+  id              String    @id @default(cuid())
+  name            String
+  aliases         String?
+  groupName       String
+  protocol        String
+  secret          String
+  baseUrl         String
+  model           String?
+  launchCommand   String?
+  extraEnv        String?
+  availableModels String?
+  fingerprint     String    @unique
+  isTestable      Boolean   @default(true)
+  isPinned        Boolean   @default(false)
+  lastTestStatus  String?
+  lastTestMessage String?
+  lastTestAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([groupName, updatedAt])
+  @@index([name])
+  @@ignore
 }
 
 model Account {
@@ -89,29 +119,25 @@ model InviteCode {
   @@index([usedAt])
 }
 
-model ManagedKey {
-  id              String    @id @default(cuid())
-  name            String
-  aliases         String?
-  groupName       String
-  protocol        String
-  secret          String
-  baseUrl         String
-  model           String?
-  launchCommand   String?
-  extraEnv        String?
-  availableModels String?
-  fingerprint     String    @unique
-  isTestable      Boolean   @default(true)
-  isPinned        Boolean   @default(false)
-  lastTestStatus  String?
-  lastTestMessage String?
-  lastTestAt      DateTime?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+model KeyProvider {
+  id          String    @id @default(cuid())
+  ownerId     String
+  owner       User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name        String
+  baseUrl     String
+  protocol    String
+  models      Json
+  detectedModels Json @default("[]")
+  modelCatalog   Json?
+  balance        Json?
+  modelTests     Json @default("[]")
+  credentials    Json
+  enabled     Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
 
-  @@index([groupName, updatedAt])
-  @@index([name])
+  @@index([ownerId, deletedAt])
 }
 
 model ChatSession {

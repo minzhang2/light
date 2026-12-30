@@ -3,6 +3,11 @@ export type ChatMessageInput = {
   content: string;
 };
 
+export type ChatHistoryMessage = ChatMessageInput | {
+  role: "error";
+  content: string;
+};
+
 export type ChatAttachmentInput = {
   name: string;
   mimeType: string;
@@ -13,10 +18,10 @@ export type ChatAttachmentInput = {
 export type ChatKeyOption = {
   id: string;
   name: string;
-  group: "claude" | "codex";
-  supportsClaude: boolean;
-  supportsCodex: boolean;
   models: string[];
+  visionModels: string[];
+  imageModels: string[];
+  editModels: string[];
   defaultModel: string;
 };
 
@@ -40,9 +45,5 @@ export type ChatSessionDetail = {
   keyId: string | null;
   model: string | null;
   updatedAt: string;
-  messages: Array<{
-    id: string;
-    role: "user" | "assistant";
-    content: string;
-  }>;
+  messages: Array<ChatHistoryMessage & { id: string }>;
 };

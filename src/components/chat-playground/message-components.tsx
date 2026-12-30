@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { GeneratedImage } from "./generated-image";
+import { imageSource } from "@/features/chat/image-message";
 import {
   CheckIcon,
   ClipboardIcon,
@@ -9,7 +11,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ChatKeyOption } from "@/features/chat/types";
 import { cn } from "@/lib/utils";
 import type { ChatMessage } from "./types";
 import { parseMessageContent, inferAttachmentKind } from "./utils";
@@ -28,20 +29,22 @@ export function MessageActionButton({
   destructive?: boolean;
 }) {
   const button = (
-    <button
+    <Button
+      variant="ghost"
+      size="icon-xs"
       type="button"
       onClick={onClick}
       aria-label={label}
       disabled={disabled}
       className={cn(
-        "inline-flex items-center justify-center transition-colors disabled:pointer-events-none disabled:opacity-50",
+        "size-4 p-0",
         destructive
           ? "text-destructive hover:text-destructive/80"
           : "text-muted-foreground hover:text-foreground",
       )}
     >
       {icon}
-    </button>
+    </Button>
   );
 
   return (
@@ -82,6 +85,11 @@ export function CopyButton({ text }: { text: string }) {
 }
 
 export function MessageContent({ message }: { message: ChatMessage }) {
+  const source = imageSource(message);
+  if (source?.startsWith("https://")) {
+    return <a href={source} target="_blank" rel="noopener noreferrer" className="underline">查看生成的图片 ↗</a>;
+  }
+  if (source) return <GeneratedImage source={source} />;
   const parsed = parseMessageContent(message.content);
   const isUser = message.role === "user";
   const attachmentClassName = isUser ? "text-primary-foreground/72" : "text-muted-foreground";
@@ -138,40 +146,6 @@ export function FileChip({
       >
         <XIcon className="size-3" />
       </Button>
-    </span>
-  );
-}
-
-export function KeySupportBadges({
-  keyOption,
-  className,
-}: {
-  keyOption: ChatKeyOption;
-  className?: string;
-}) {
-  const inferredClaude = keyOption.models.some((model) => /(claude|sonnet|opus|haiku)/i.test(model));
-  const inferredCodex = keyOption.models.some((model) => !/(claude|sonnet|opus|haiku)/i.test(model));
-  const showClaude =
-    (typeof keyOption.supportsClaude === "boolean" ? keyOption.supportsClaude : false) ||
-    inferredClaude ||
-    keyOption.group === "claude";
-  const showCodex =
-    (typeof keyOption.supportsCodex === "boolean" ? keyOption.supportsCodex : false) ||
-    inferredCodex ||
-    keyOption.group === "codex";
-
-  return (
-    <span className={cn("inline-flex items-center gap-1", className)}>
-      {showClaude ? (
-        <span className="rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
-          Claude
-        </span>
-      ) : null}
-      {showCodex ? (
-        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
-          Codex
-        </span>
-      ) : null}
     </span>
   );
 }

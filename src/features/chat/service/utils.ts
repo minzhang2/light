@@ -1,25 +1,9 @@
+import { imageSource } from "@/features/chat/image-message";
 import type { ChatAttachmentInput, ChatMessageInput } from "@/features/chat/types";
 
 export function joinBaseUrl(baseUrl: string, path: string) {
   const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
   return new URL(path.replace(/^\//, ""), normalizedBase);
-}
-
-export function dedupeModels(model: string | null, availableModels: string[]) {
-  return [...new Set([model, ...availableModels].filter((value): value is string => Boolean(value)))];
-}
-
-export function parseStringArray(value: string | null) {
-  if (!value) {
-    return [];
-  }
-
-  try {
-    const parsed = JSON.parse(value) as string[];
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
-  } catch {
-    return [];
-  }
 }
 
 export function normalizeChatMessages(messages: ChatMessageInput[]) {
@@ -29,7 +13,7 @@ export function normalizeChatMessages(messages: ChatMessageInput[]) {
       role: item.role,
       content: item.content.trim(),
     }))
-    .filter((item) => item.content.length > 0)
+    .filter((item) => item.content.length > 0 && !imageSource(item))
     .slice(-20);
 }
 

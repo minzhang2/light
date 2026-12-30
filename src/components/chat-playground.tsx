@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpIcon,
+  CircleAlertIcon,
+  ImageIcon,
   MessageCircleIcon,
   PaperclipIcon,
   RefreshCwIcon,
@@ -20,18 +22,12 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
-import type {
-  ChatKeyOption,
-  ChatSessionDetail,
-} from "@/features/chat/types";
+import { imageSizeForPrompt, imageSource, imageTypes, validateImageInput } from "@/features/chat/image-message";
+import { automaticImageTarget } from "@/features/chat/image-routing";
+import type { ChatKeyOption } from "@/features/chat/types";
+import type { ChatState } from "./chat-playground/use-chat-sessions";
 import { cn } from "@/lib/utils";
 import {
   MessageActionButton,
@@ -39,234 +35,91 @@ import {
   CopyButton,
   MessageContent,
   FileChip,
-  KeySupportBadges,
 } from "./chat-playground/message-components";
 import { EmptyKeysState } from "./chat-playground/empty-state";
+import { ChatModelMenu } from "./chat-playground/chat-model-menu";
 import type { ChatMessage } from "./chat-playground/types";
 import { STORAGE_KEY_ID, STORAGE_MODEL } from "./chat-playground/types";
 import {
   getMessagesForRequest,
+  withoutMessage,
   formatAttachmentNames,
   buildUserMessagePreview,
   getRetryableUserMessageIds,
   makeMessageId,
   findKey,
-  isAbortError,
-  getInitialKeyId,
-  getInitialModel,
 } from "./chat-playground/utils";
 import * as api from "./chat-playground/api";
 
 export function ChatPlayground({
   keys,
-  initialSession,
-  sessionId: externalSessionId,
+  session,
+  update,
   onSessionCreated,
   onSessionUpdated,
 }: {
   keys: ChatKeyOption[];
-  initialSession?: ChatSessionDetail | null;
-  sessionId?: string | null;
-  onSessionCreated?: (sessionId: string) => void;
-  onSessionUpdated?: () => void;
+  session: ChatState;
+  update: (patch: Partial<Omit<ChatState, "localId">>) => void;
+  onSessionCreated: (sessionId: string) => void;
+  onSessionUpdated: () => void;
 }) {
-  const defaultKeyId = getInitialKeyId(keys, initialSession);
-  const defaultModel = getInitialModel(keys, defaultKeyId, initialSession);
-
-  const [selectedKeyId, setSelectedKeyId] = useState<string | null>(defaultKeyId);
-  const [selectedModel, setSelectedModel] = useState(defaultModel);
-  const [input, setInput] = useState("");
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-  const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    (initialSession?.messages ?? []).map((m) => ({ ...m })),
-  );
-  const [isInitialViewportReady, setIsInitialViewportReady] = useState(
-    () => (initialSession?.messages.length ?? 0) === 0,
-  );
-  const [isSending, setIsSending] = useState(false);
-  const [sessionId, setSessionId] = useState<string | null>(externalSessionId ?? null);
+  const {
+    sessionId, selectedKeyId, selectedModel, input, pendingFiles,
+    messages, request, isDeletingMessage, scrollPosition,
+  } = session;
+  const isSending = Boolean(request);
   const [deleteTargetMessageId, setDeleteTargetMessageId] = useState<string | null>(null);
-  const [isDeletingMessage, setIsDeletingMessage] = useState(false);
-  const pendingCreatedSessionIdRef = useRef<string | null>(null);
   const { toast } = useToast();
   const messagesRef = useRef<HTMLDivElement>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const sessionIdRef = useRef<string | null>(externalSessionId ?? null);
-  const messagesStateRef = useRef<ChatMessage[]>((initialSession?.messages ?? []).map((m) => ({ ...m })));
 
   const selectedKey = findKey(keys, selectedKeyId);
+  const imageMode = selectedKey?.imageModels.includes(selectedModel);
+  const editOnly = selectedKey?.editModels.includes(selectedModel) ?? false;
+  const hasImage = pendingFiles.length === 1 && imageTypes.includes(pendingFiles[0].type);
+  const autoImage = useMemo(() => {
+    if (!selectedKey || imageMode || session.manualModel || (pendingFiles.length && !hasImage)) return null;
+    return automaticImageTarget(keys, selectedKey, input, hasImage);
+  }, [keys, selectedKey, input, hasImage, pendingFiles.length, imageMode, session.manualModel]);
   const retryableMessageIds = getRetryableUserMessageIds(messages);
   const deleteTargetMessage = deleteTargetMessageId
     ? messages.find((message) => message.id === deleteTargetMessageId) ?? null
     : null;
 
-  useEffect(() => {
-    sessionIdRef.current = sessionId;
-  }, [sessionId]);
-
-  useEffect(() => {
-    messagesStateRef.current = messages;
-  }, [messages]);
-
-  useEffect(() => {
-    setInput("");
-    setPendingFiles([]);
-
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  }, [externalSessionId]);
-
-  // Sync when external session changes (user clicks a history item)
-  // or when initialSession is loaded for the current session
-  const prevInitialSessionRef = useRef(initialSession);
-  const prevExternalSessionIdRef = useRef(externalSessionId);
-  useEffect(() => {
-    const sessionIdChanged = externalSessionId !== prevExternalSessionIdRef.current;
-    const initialSessionChanged = initialSession !== prevInitialSessionRef.current;
-    prevExternalSessionIdRef.current = externalSessionId;
-    prevInitialSessionRef.current = initialSession;
-
-    if (!sessionIdChanged && !initialSessionChanged) {
-      return;
-    }
-
-    // Session ID changed — update the internal session id.
-    if (sessionIdChanged) {
-      // If this is the session we just created locally via ensureSession(),
-      // simply accept the new id without aborting the in-flight chat request.
-      const isPendingCreated =
-        externalSessionId !== null &&
-        externalSessionId === pendingCreatedSessionIdRef.current;
-
-      if (isPendingCreated) {
-        setSessionId(externalSessionId);
-        // Don't clear pendingCreatedSessionIdRef yet — it will be cleared
-        // once the initialSession data arrives for this session.
-        return;
-      }
-
-      // A genuinely different session was selected — abort any in-flight
-      // request and DON'T clear messages yet so the old content stays
-      // visible until the new initialSession arrives (avoids a flash).
-      abortControllerRef.current?.abort();
-      abortControllerRef.current = null;
-      setIsSending(false);
-      setSessionId(externalSessionId ?? null);
-
-      // "New chat" — clear right away since there's no data to wait for.
-      if (externalSessionId === null) {
-        const nextKeyId = getInitialKeyId(keys);
-        const nextModel = getInitialModel(keys, nextKeyId);
-        setMessages([]);
-        setSelectedKeyId(nextKeyId);
-        setSelectedModel(nextModel);
-        pendingCreatedSessionIdRef.current = null;
-        return;
-      }
-
-      // If the initialSession already carries data for this new session,
-      // apply it immediately (happens when navigating back/forward).
-      if (initialSession) {
-        const nextKeyId = getInitialKeyId(keys, initialSession);
-        const nextModel = getInitialModel(keys, nextKeyId, initialSession);
-        setMessages(initialSession.messages.map((m) => ({ ...m })));
-        setSelectedKeyId(nextKeyId);
-        setSelectedModel(nextModel);
-        pendingCreatedSessionIdRef.current = null;
-      }
-      // Otherwise keep showing the old messages — they'll be replaced
-      // once initialSession arrives (the branch below).
-      return;
-    }
-
-    // Session ID did NOT change, but initialSession data arrived (async load finished).
-    if (initialSessionChanged && initialSession) {
-      // Skip if this is the pending session the user just created locally —
-      // we already have messages in state that the server hasn't persisted yet.
-      if (
-        externalSessionId !== null &&
-        externalSessionId === pendingCreatedSessionIdRef.current &&
-        initialSession.messages.length === 0 &&
-        messagesStateRef.current.length > 0
-      ) {
-        return;
-      }
-
-      const nextKeyId = getInitialKeyId(keys, initialSession);
-      const nextModel = getInitialModel(keys, nextKeyId, initialSession);
-      setMessages(initialSession.messages.map((m) => ({ ...m })));
-      setSelectedKeyId(nextKeyId);
-      setSelectedModel(nextModel);
-      pendingCreatedSessionIdRef.current = null;
-    }
-  }, [externalSessionId, initialSession, keys]);
-
-  useEffect(
-    () => () => {
-      abortControllerRef.current?.abort();
-      abortControllerRef.current = null;
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!selectedKey) {
-      setSelectedModel("");
-      return;
-    }
-
-    if (!selectedKey.models.includes(selectedModel)) {
-      setSelectedModel(selectedKey.defaultModel);
-    }
-  }, [selectedKey, selectedModel]);
+  useLayoutEffect(() => {
+    const container = messagesRef.current;
+    if (!container) return;
+    container.scrollTop = scrollPosition.current ?? container.scrollHeight;
+    scrollPosition.current = null;
+  }, [messages, isSending, scrollPosition]);
 
   useLayoutEffect(() => {
     const container = messagesRef.current;
+    return () => {
+      if (!container) return;
+      const distanceToBottom = container.scrollHeight - container.clientHeight - container.scrollTop;
+      scrollPosition.current = distanceToBottom > 2 ? container.scrollTop : null;
+    };
+  }, [scrollPosition]);
 
-    if (!container) {
-      return;
+  function selectModel(key: ChatKeyOption, model: string) {
+    update({ selectedKeyId: key.id, selectedModel: model, manualModel: true });
+    try {
+      localStorage.setItem(STORAGE_KEY_ID, key.id);
+      localStorage.setItem(STORAGE_MODEL, model);
+    } catch {
+      // Selection is still available for this session.
     }
-
-    container.scrollTop = container.scrollHeight;
-
-    if (!isInitialViewportReady) {
-      setIsInitialViewportReady(true);
-    }
-  }, [messages, isSending, isInitialViewportReady]);
-
-  async function ensureSession(
-    firstMessage: string,
-  ): Promise<string | null> {
-    if (sessionId) {
-      return sessionId;
-    }
-
-    const title = firstMessage.slice(0, 60).trim() || "新会话";
-    const newId = await api.createSession({
-      title,
-      keyId: selectedKeyId,
-      model: selectedModel,
-    });
-
-    if (newId) {
-      pendingCreatedSessionIdRef.current = newId;
-      setSessionId(newId);
-      onSessionCreated?.(newId);
-    }
-    return newId;
   }
 
-  async function handleSend() {
-    if (isSending) {
+  async function submitMessage(retryIndex?: number) {
+    if (isSending || isDeletingMessage) {
       return;
     }
 
-    const content = input.trim();
-
     if (!selectedKey) {
-      toast({ tone: "error", message: "当前没有可用的 key，请先到 Key 管理测试 key。" });
+      toast({ tone: "error", message: "请先在 Key 管理中添加并启用供应商。" });
       return;
     }
 
@@ -275,176 +128,103 @@ export function ChatPlayground({
       return;
     }
 
-    if (!content && pendingFiles.length === 0) {
+    const retry = retryIndex === undefined ? null : messages[retryIndex];
+    if (retryIndex !== undefined && retry?.role !== "user") {
       return;
     }
 
-    const optimisticContent = buildUserMessagePreview(content, pendingFiles);
+    const content = retry?.content ?? input.trim();
+    const filesToSend = retry ? [] : pendingFiles;
+    const automatic = retry
+      ? !session.manualModel && !imageMode && !retry.content.includes("[本次临时附件]")
+        ? automaticImageTarget(keys, selectedKey, content, false)
+        : null
+      : autoImage;
+    const targetKey = automatic?.key ?? selectedKey;
+    const targetModel = automatic?.model ?? selectedModel;
+    const sendingImage = targetKey.imageModels.includes(targetModel);
+    if (sendingImage) {
+      const issue = retry?.content.includes("[本次临时附件]")
+        ? "原图是临时附件，请重新上传并发送编辑要求。"
+        : validateImageInput(content, filesToSend.map((file) => file.type), targetKey.editModels.includes(targetModel));
+      if (issue) {
+        toast({ tone: "error", message: issue });
+        return;
+      }
+    }
+    if (!content && filesToSend.length === 0) {
+      return;
+    }
 
-    const nextUserMessage: ChatMessage = {
+    const history = retryIndex === undefined ? messages : withoutMessage(messages, retryIndex);
+    const nextUserMessage: ChatMessage = retry ?? {
       id: makeMessageId(),
       role: "user",
-      content: optimisticContent,
+      content: buildUserMessagePreview(content, filesToSend),
     };
-    const nextMessages = [...messages, nextUserMessage];
     const requestMessages = [
-      ...getMessagesForRequest(messages),
+      ...(sendingImage ? [] : getMessagesForRequest(history)),
       { role: "user" as const, content },
     ];
-    const filesToSend = pendingFiles;
 
-    setMessages(nextMessages);
-    setInput("");
-    setPendingFiles([]);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-    setIsSending(true);
-
+    const nextMessages = [...history, nextUserMessage];
     const controller = new AbortController();
-    abortControllerRef.current = controller;
+    update({
+      messages: nextMessages,
+      request: controller,
+      sendingImage,
+      ...(retry ? {} : { input: "", pendingFiles: [], manualModel: false }),
+    });
+    if (!retry && fileInputRef.current) fileInputRef.current.value = "";
 
     try {
-      const activeSessionId = await ensureSession(content || formatAttachmentNames(filesToSend));
-
-      if (controller.signal.aborted || abortControllerRef.current !== controller) {
-        return;
+      let activeSessionId = sessionId;
+      if (!activeSessionId) {
+        activeSessionId = await api.createSession({
+          title: (content || formatAttachmentNames(filesToSend)).slice(0, 60).trim() || "新会话",
+          keyId: targetKey.id,
+          model: targetModel,
+        });
+        if (controller.signal.aborted) return;
+        if (!activeSessionId) throw new Error("创建会话失败，请重试。");
+        onSessionCreated(activeSessionId);
       }
 
       const result = await api.sendChatMessage({
-        keyId: selectedKey.id,
-        model: selectedModel,
+        keyId: targetKey.id,
+        model: targetModel,
         messages: requestMessages,
         sessionId: activeSessionId,
         files: filesToSend,
+        retryIndex,
         signal: controller.signal,
       });
 
-      if (controller.signal.aborted || abortControllerRef.current !== controller) {
+      if (controller.signal.aborted) {
         return;
       }
 
-      setMessages((current) => [
-        ...current,
-        {
-          id: makeMessageId(),
-          role: "assistant",
-          content: result.content,
-          keyName: result.keyName,
-          model: result.model,
-        },
-      ]);
-      onSessionUpdated?.();
+      const reply: ChatMessage = {
+        id: makeMessageId(),
+        role: "assistant",
+        content: result.content,
+        keyName: result.keyName,
+        model: result.model,
+      };
+      update({ messages: [...nextMessages, reply], request: null, sendingImage: false });
+      onSessionUpdated();
     } catch (error) {
-      if (isAbortError(error) || controller.signal.aborted) {
+      if (controller.signal.aborted) {
         return;
       }
 
-      toast({
-        tone: "error",
-        message: error instanceof Error ? error.message : "聊天请求失败。",
-        duration: 3600,
-      });
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-
-      setIsSending(false);
+      const message = error instanceof TypeError
+        ? "网络连接失败，请检查网络后重试。"
+        : (error instanceof Error && error.message.trim()) || "聊天请求失败。";
+      const failure: ChatMessage = { id: makeMessageId(), role: "error", content: message };
+      update({ messages: [...nextMessages, failure], request: null, sendingImage: false });
+      onSessionUpdated();
     }
-  }
-
-  async function handleRetry(messageId: string) {
-    if (isSending) {
-      return;
-    }
-
-    if (!selectedKey) {
-      toast({ tone: "error", message: "当前没有可用的 key，请先到 Key 管理测试 key。" });
-      return;
-    }
-
-    if (!selectedModel) {
-      toast({ tone: "error", message: "请先选择模型。" });
-      return;
-    }
-
-    const messageIndex = messages.findIndex((item) => item.id === messageId);
-    const targetMessage = messageIndex >= 0 ? messages[messageIndex] : null;
-
-    if (!targetMessage || targetMessage.role !== "user") {
-      return;
-    }
-
-    const nextMessages = [
-      ...messages.slice(0, messageIndex),
-      ...messages.slice(messageIndex + 1),
-      targetMessage,
-    ];
-    setMessages(nextMessages);
-    setIsSending(true);
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-      const activeSessionId = await ensureSession(nextMessages[nextMessages.length - 1]?.content ?? "");
-
-      if (controller.signal.aborted || abortControllerRef.current !== controller) {
-        return;
-      }
-
-      const result = await api.sendChatMessage({
-        keyId: selectedKey.id,
-        model: selectedModel,
-        messages: getMessagesForRequest(nextMessages),
-        sessionId: activeSessionId,
-        signal: controller.signal,
-      });
-
-      if (controller.signal.aborted || abortControllerRef.current !== controller) {
-        return;
-      }
-
-      setMessages((current) => [
-        ...current,
-        {
-          id: makeMessageId(),
-          role: "assistant",
-          content: result.content,
-          keyName: result.keyName,
-          model: result.model,
-        },
-      ]);
-      onSessionUpdated?.();
-    } catch (error) {
-      if (isAbortError(error) || controller.signal.aborted) {
-        return;
-      }
-
-      toast({
-        tone: "error",
-        message: error instanceof Error ? error.message : "聊天请求失败。",
-        duration: 3600,
-      });
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-
-      setIsSending(false);
-    }
-  }
-
-  async function syncSessionMessages(nextMessages: ChatMessage[]) {
-    if (!sessionIdRef.current) {
-      return;
-    }
-
-    await api.updateSessionMessages(
-      sessionIdRef.current,
-      getMessagesForRequest(nextMessages),
-    );
   }
 
   async function handleDeleteMessage(messageId: string) {
@@ -452,37 +232,35 @@ export function ChatPlayground({
       return;
     }
 
-    const nextMessages = messages.filter((message) => message.id !== messageId);
-
-    if (nextMessages.length === messages.length) {
+    const index = messages.findIndex((message) => message.id === messageId);
+    if (index === -1) {
       setDeleteTargetMessageId(null);
       return;
     }
 
+    const nextMessages = withoutMessage(messages, index);
     const previousMessages = messages;
 
     setDeleteTargetMessageId(null);
-    setIsDeletingMessage(true);
-    setMessages(nextMessages);
+    update({ isDeletingMessage: true, messages: nextMessages });
 
     try {
-      await syncSessionMessages(nextMessages);
+      if (sessionId) await api.updateSessionMessages(sessionId, nextMessages);
     } catch (error) {
-      setMessages(previousMessages);
+      update({ messages: previousMessages });
       toast({
         tone: "error",
         message: error instanceof Error ? error.message : "删除消息失败。",
       });
     } finally {
-      setIsDeletingMessage(false);
+      update({ isDeletingMessage: false });
     }
   }
 
   function handleCancelSend() {
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    setIsSending(false);
-    onSessionUpdated?.();
+    request?.abort();
+    update({ request: null });
+    onSessionUpdated();
   }
 
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -492,23 +270,16 @@ export function ChatPlayground({
       return;
     }
 
-    setPendingFiles((current) => {
-      const next = [...current];
-      const seen = new Set(
-        current.map((file) => `${file.name}:${file.size}:${file.lastModified}`),
-      );
-
-      for (const file of fileList) {
-        const fingerprint = `${file.name}:${file.size}:${file.lastModified}`;
-        if (!seen.has(fingerprint)) {
-          seen.add(fingerprint);
-          next.push(file);
-        }
+    const next = [...pendingFiles];
+    const seen = new Set(next.map((file) => `${file.name}:${file.size}:${file.lastModified}`));
+    for (const file of fileList) {
+      const fingerprint = `${file.name}:${file.size}:${file.lastModified}`;
+      if (!seen.has(fingerprint)) {
+        seen.add(fingerprint);
+        next.push(file);
       }
-
-      return next;
-    });
-
+    }
+    update({ pendingFiles: next });
     event.target.value = "";
   }
 
@@ -520,10 +291,7 @@ export function ChatPlayground({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       <div
         ref={messagesRef}
-        className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:px-8 md:pt-8",
-          !isInitialViewportReady && messages.length > 0 && "invisible",
-        )}
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5 md:px-8 md:pt-8"
       >
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 pb-6">
           {messages.length === 0 ? (
@@ -534,12 +302,24 @@ export function ChatPlayground({
                 </div>
                 <h2 className="text-2xl font-medium tracking-tight">开始聊天</h2>
                 <p className="mt-3 text-sm leading-7 text-muted-foreground">
-                  在底部选择 key 和模型后发送消息，滚动会只保留在左侧历史列表和当前消息区。
+                  在下方选择模型，输入消息开始对话。
                 </p>
               </div>
             </div>
           ) : (
-            messages.map((message) => (
+            messages.map((message, index) => message.role === "error" ? (
+              <div
+                key={message.id}
+                role="status"
+                className="flex max-w-[80%] items-start gap-2 self-start rounded-2xl rounded-tl-sm border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm leading-6 text-destructive"
+              >
+                <CircleAlertIcon className="mt-1 size-4 shrink-0" aria-hidden />
+                <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  <span className="sr-only">请求失败：</span>
+                  {message.content}
+                </p>
+              </div>
+            ) : (
               <div
                 key={message.id}
                 className={cn(
@@ -561,12 +341,13 @@ export function ChatPlayground({
                   <MessageActions align={message.role === "user" ? "end" : "start"}>
                     {retryableMessageIds.includes(message.id) ? (
                       <MessageActionButton
-                        onClick={() => void handleRetry(message.id)}
+                        onClick={() => void submitMessage(index)}
                         label="重发"
+                        disabled={isSending || isDeletingMessage}
                         icon={<RefreshCwIcon className="h-[14px] w-[14px]" />}
                       />
                     ) : null}
-                    <CopyButton text={message.content} />
+                    {!imageSource(message) && <CopyButton text={message.content} />}
                     {!isSending ? (
                       <MessageActionButton
                         onClick={() => setDeleteTargetMessageId(message.id)}
@@ -586,7 +367,7 @@ export function ChatPlayground({
             <div className="flex justify-start">
               <div className="flex max-w-[80%] flex-col gap-1.5">
                 <div className="rounded-[1.75rem] rounded-tl-md border border-border/70 bg-muted/40 px-5 py-3 text-sm leading-7 text-muted-foreground">
-                  正在生成回复...
+                  {session.sendingImage ? "正在处理图片…" : "正在生成回复..."}
                 </div>
               </div>
             </div>
@@ -599,15 +380,13 @@ export function ChatPlayground({
           <div className="rounded-2xl border border-border/60 bg-background shadow-sm transition-colors focus-within:border-ring/60 focus-within:ring-3 focus-within:ring-ring/15">
             {pendingFiles.length > 0 ? (
               <div className="flex flex-wrap gap-2 px-4 pt-4">
-                {pendingFiles.map((file, index) => (
+                {pendingFiles.map((file) => (
                   <FileChip
-                    key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                    key={`${file.name}-${file.size}-${file.lastModified}`}
                     file={file}
                     disabled={isSending}
                     onRemove={() => {
-                      setPendingFiles((current) =>
-                        current.filter((_, currentIndex) => currentIndex !== index),
-                      );
+                      update({ pendingFiles: pendingFiles.filter((item) => item !== file) });
                     }}
                   />
                 ))}
@@ -616,23 +395,36 @@ export function ChatPlayground({
             <Textarea
               id="chat-input"
               value={input}
-              onChange={(event) => setInput(event.target.value)}
+              onChange={(event) => update({ input: event.target.value })}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   if (!isSending) {
-                    void handleSend();
+                    void submitMessage();
                   }
                 }
               }}
-              placeholder="输入消息，Enter 发送，Shift + Enter 换行"
+              placeholder={imageMode
+                ? (editOnly || pendingFiles.length ? "上传一张图片并描述要修改的内容" : "描述要生成的图片，或上传一张图片进行编辑")
+                : "输入消息，Enter 发送，Shift + Enter 换行"}
               className="min-h-16 resize-none border-0 bg-transparent px-5 pt-4 pb-2 text-base shadow-none focus-visible:border-transparent focus-visible:ring-0 md:text-sm dark:bg-transparent"
             />
-            <div className="flex items-center gap-1.5 overflow-hidden px-4 pb-2">
+            {autoImage && (
+              <div className="flex items-center gap-1 px-4 pb-1 text-xs text-indigo-600 dark:text-indigo-300" role="status">
+                <ImageIcon className="size-3.5 shrink-0" />
+                <span className="min-w-0 break-all">自动{hasImage ? "编辑" : "生图"} · {autoImage.key.name} · {autoImage.model}{imageSizeForPrompt(input) ? " · " + imageSizeForPrompt(input) : ""}</span>
+                <Button variant="ghost" size="sm" className="h-6 shrink-0 px-1.5 text-xs" onClick={() => update({ manualModel: true })}>
+                  改用对话
+                </Button>
+              </div>
+            )}
+            {(imageMode || autoImage) && <p className="px-5 pb-1 text-xs text-muted-foreground">仅使用本次描述和图片，发送可能产生费用。</p>}
+            <div className="flex items-center gap-0.5 overflow-hidden px-2 pb-2 sm:gap-1.5 sm:px-4">
               <Input
                 ref={fileInputRef}
                 type="file"
-                multiple
+                multiple={!imageMode}
+                accept={imageMode ? imageTypes.join(",") : undefined}
                 className="hidden"
                 onChange={handleFileChange}
               />
@@ -643,84 +435,17 @@ export function ChatPlayground({
                 className="size-8 rounded-full text-muted-foreground hover:text-foreground"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isSending}
-                aria-label="上传图片或文件"
+                aria-label={imageMode ? "上传编辑原图" : "上传图片或文件"}
               >
                 <PaperclipIcon className="size-4" />
               </Button>
-              <div className="min-w-0 shrink">
-                <Select
-                  value={selectedKeyId ?? undefined}
-                  onValueChange={(value) => {
-                    setSelectedKeyId(value);
-                    if (value) {
-                      localStorage.setItem(STORAGE_KEY_ID, value);
-                    } else {
-                      localStorage.removeItem(STORAGE_KEY_ID);
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    id="chat-key"
-                    className="h-8 w-auto min-w-0 gap-1 rounded-full border-0 bg-transparent px-2 text-xs font-medium text-muted-foreground shadow-none hover:text-foreground focus-visible:border-transparent focus-visible:ring-0 data-[popup-open=true]:border-transparent data-[popup-open=true]:ring-0"
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-1">
-                      {selectedKey ? (
-                        <>
-                          <span className="max-w-[72px] truncate md:max-w-40">{selectedKey.name}</span>
-                          <KeySupportBadges keyOption={selectedKey} className="hidden md:inline-flex" />
-                        </>
-                      ) : (
-                        <span className="max-w-[72px] truncate md:max-w-40">选择 Key</span>
-                      )}
-                    </span>
-                  </SelectTrigger>
-                  <SelectContent className="w-auto min-w-[var(--anchor-width)] max-w-[calc(100vw-2rem)]">
-                    {keys.map((item) => (
-                      <SelectItem
-                        key={item.id}
-                        value={item.id}
-                        label={item.name}
-                        className="whitespace-nowrap"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <span>{item.name}</span>
-                          <KeySupportBadges keyOption={item} />
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="min-w-0 shrink">
-                <Select
-                  value={selectedModel || undefined}
-                  onValueChange={(value) => {
-                    setSelectedModel(value ?? "");
-                    if (value) {
-                      localStorage.setItem(STORAGE_MODEL, value);
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    id="chat-model"
-                    className="h-8 w-auto min-w-0 gap-1 rounded-full border-0 bg-transparent px-2 text-xs font-medium text-muted-foreground shadow-none hover:text-foreground focus-visible:border-transparent focus-visible:ring-0 data-[popup-open=true]:border-transparent data-[popup-open=true]:ring-0"
-                  >
-                    <span className="max-w-[72px] truncate md:max-w-48">{selectedModel || "选择模型"}</span>
-                  </SelectTrigger>
-                  <SelectContent className="w-auto min-w-[var(--anchor-width)] max-w-[calc(100vw-2rem)]">
-                    {(selectedKey?.models ?? []).map((item) => (
-                      <SelectItem key={item} value={item} className="whitespace-nowrap">
-                        {item}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <ChatModelMenu keys={keys} selectedKey={selectedKey} selectedModel={selectedModel}
+                disabled={isSending} onSelect={selectModel} />
               <div className="ml-auto flex shrink-0 items-center">
                 <Button
                   type="button"
-                  onClick={isSending ? handleCancelSend : handleSend}
-                  disabled={!isSending && !input.trim() && pendingFiles.length === 0}
+                  onClick={isSending ? handleCancelSend : () => void submitMessage()}
+                  disabled={isDeletingMessage || (!isSending && !input.trim() && pendingFiles.length === 0)}
                   aria-busy={isSending}
                   className={cn(
                     "size-10 rounded-full text-white shadow-none focus-visible:ring-neutral-200 disabled:text-white disabled:opacity-100",

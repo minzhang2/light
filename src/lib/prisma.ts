@@ -8,6 +8,7 @@ import { Pool } from "pg";
 
 const globalForPrisma = globalThis as unknown as {
   prisma?: unknown;
+  prismaPg?: PostgresPrismaClient;
   prismaPgPool?: Pool;
 };
 
@@ -51,7 +52,8 @@ const postgresUrlRaw =
 const postgresUrl =
   typeof postgresUrlRaw === "string" ? normalizePostgresSslMode(postgresUrlRaw) : postgresUrlRaw;
 
-const useLocalSqlite = !isVercelProduction && localDatabaseUrl.startsWith("file:");
+export const useLocalSqlite = !isVercelProduction && localDatabaseUrl.startsWith("file:");
+export const hasPostgresDatabase = Boolean(postgresUrl && /^postgres(?:ql)?:\/\//i.test(postgresUrl));
 
 const logLevel: ("error" | "warn")[] =
   process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"];
@@ -75,49 +77,51 @@ function createLocalPrismaClient() {
   });
 }
 
-const prismaClient = useLocalSqlite
-  ? createLocalPrismaClient()
-  : (() => {
-      if (!postgresUrl || postgresUrl.startsWith("file:")) {
-        throw new Error(
-          "Missing PostgreSQL URL. Set POSTGRES_PRISMA_URL (or POSTGRES_URL_NON_POOLING) for production/local-postgres.",
-        );
-      }
+export function getPostgresPrisma(): PostgresPrismaClient {
+  if (globalForPrisma.prismaPg) return globalForPrisma.prismaPg;
+  if (!postgresUrl || !hasPostgresDatabase) {
+    throw new Error(
+      "Missing PostgreSQL URL. Set POSTGRES_PRISMA_URL (or POSTGRES_URL_NON_POOLING) for production/local-postgres.",
+    );
+  }
 
-      // 跨 HMR / 多入口复用同一个 pg.Pool, 避免 Lambda 容器内连接数被放大
-      const pool =
-        globalForPrisma.prismaPgPool ??
-        new Pool({
-          connectionString: postgresUrl,
-          max: PG_POOL_MAX,
-          idleTimeoutMillis: PG_IDLE_TIMEOUT_MS,
-          connectionTimeoutMillis: PG_CONNECTION_TIMEOUT_MS,
-        });
+  // 跨 HMR / 多入口复用同一个 pg.Pool, 避免 Lambda 容器内连接数被放大
+  const pool =
+    globalForPrisma.prismaPgPool ??
+    new Pool({
+      connectionString: postgresUrl,
+      max: PG_POOL_MAX,
+      idleTimeoutMillis: PG_IDLE_TIMEOUT_MS,
+      connectionTimeoutMillis: PG_CONNECTION_TIMEOUT_MS,
+    });
 
-      if (!globalForPrisma.prismaPgPool) {
-        // pg.Pool 在空闲连接出错时会 emit 'error', 不监听会让 Node 进程崩溃
-        pool.on("error", (err) => {
-          console.error("[prisma] pg pool idle client error", err);
-        });
-        globalForPrisma.prismaPgPool = pool;
-      }
+  if (!globalForPrisma.prismaPgPool) {
+    // pg.Pool 在空闲连接出错时会 emit 'error', 不监听会让 Node 进程崩溃
+    pool.on("error", (err) => {
+      console.error("[prisma] pg pool idle client error", err);
+    });
+    globalForPrisma.prismaPgPool = pool;
+  }
 
-      const adapter = new PrismaPg(pool, {
-        onPoolError: (err) => {
-          console.error("[prisma] pg pool error", err);
-        },
-        onConnectionError: (err) => {
-          console.error("[prisma] pg connection error", err);
-        },
-      });
+  const adapter = new PrismaPg(pool, {
+    onPoolError: (err) => {
+      console.error("[prisma] pg pool error", err);
+    },
+    onConnectionError: (err) => {
+      console.error("[prisma] pg connection error", err);
+    },
+  });
 
-      return new PostgresPrismaClient({
-        adapter,
-        log: logLevel,
-      });
-    })();
+  const client = new PostgresPrismaClient({
+    adapter,
+    log: logLevel,
+  });
+  globalForPrisma.prismaPg = client;
+  return client;
+}
 
-export const prisma = (globalForPrisma.prisma ?? prismaClient) as PostgresPrismaClient;
+export const prisma = (globalForPrisma.prisma ??
+  (useLocalSqlite ? createLocalPrismaClient() : getPostgresPrisma())) as PostgresPrismaClient;
 
 // 生产环境也缓存, 避免 Next.js 多入口 (app / pages / edge runtime build 输出) 各自 new 一次
 globalForPrisma.prisma = prisma;

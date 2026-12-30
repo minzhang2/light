@@ -1,10 +1,9 @@
-import type { ChatMessageInput } from "@/features/chat/types";
+import type { ChatHistoryMessage } from "@/features/chat/types";
 
-export type ChatMessage = ChatMessageInput & {
+export type ChatMessage = ChatHistoryMessage & {
   id: string;
   keyName?: string;
   model?: string;
-  failed?: boolean;
 };
 
 export const STORAGE_KEY_ID = "chat:selected-key-id";

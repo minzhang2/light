@@ -6,6 +6,7 @@ import {
   renameChatSession,
   replaceChatMessages,
 } from "@/features/chat/service";
+import type { ChatHistoryMessage } from "@/features/chat/types";
 import { getApiErrorMessage } from "@/lib/api-error";
 import { getSessionOrNull } from "@/lib/auth/require-session";
 
@@ -57,14 +58,14 @@ export async function PATCH(
 
     if (Array.isArray(body?.messages)) {
       const messages = body.messages
-        .filter((item): item is { role: "user" | "assistant"; content: string } => {
+        .filter((item): item is ChatHistoryMessage => {
           if (!item || typeof item !== "object") {
             return false;
           }
 
           const value = item as { role?: unknown; content?: unknown };
           return (
-            (value.role === "user" || value.role === "assistant") &&
+            (value.role === "user" || value.role === "assistant" || value.role === "error") &&
             typeof value.content === "string"
           );
         })

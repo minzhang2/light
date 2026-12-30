@@ -1,11 +1,13 @@
+import { imageSource } from "@/features/chat/image-message";
 import { NextResponse } from "next/server";
 
 import {
-  appendChatMessages,
+  appendChatMessage,
   buildStoredChatUserMessage,
   createChatCompletion,
 } from "@/features/chat/service";
 import type { ChatAttachmentInput, ChatMessageInput } from "@/features/chat/types";
+import { ProviderError } from "@/features/key-providers/input";
 import { getSessionOrNull } from "@/lib/auth/require-session";
 
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
@@ -39,12 +41,12 @@ async function parseAttachments(files: File[]) {
     }
 
     if (file.size > MAX_ATTACHMENT_SIZE) {
-      throw new Error(`文件过大：${file.name}，请控制在 10MB 以内。`);
+      throw new ProviderError(`文件过大：${file.name}，请控制在 10MB 以内。`);
     }
 
     totalSize += file.size;
     if (totalSize > MAX_TOTAL_ATTACHMENT_SIZE) {
-      throw new Error("附件总体积过大，请控制在 20MB 以内。");
+      throw new ProviderError("附件总体积过大，请控制在 20MB 以内。");
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
@@ -62,7 +64,7 @@ async function parseAttachments(files: File[]) {
 export async function POST(request: Request) {
   const session = await getSessionOrNull();
 
-  if (!session?.user) {
+  if (!session?.user.id) {
     return NextResponse.json({ message: "请先登录。" }, { status: 401 });
   }
 
@@ -71,7 +73,8 @@ export async function POST(request: Request) {
   let model: string | null = null;
   let sessionId: string | null = null;
   let messages: ChatMessageInput[] = [];
-  let attachments: ChatAttachmentInput[] = [];
+  let files: File[] = [];
+  let retryIndex: number | undefined;
 
   if (contentType.includes("multipart/form-data")) {
     const formData = await request.formData();
@@ -79,6 +82,10 @@ export async function POST(request: Request) {
     const rawKeyId = formData.get("keyId");
     const rawModel = formData.get("model");
     const rawSessionId = formData.get("sessionId");
+    const rawRetryIndex = formData.get("retryIndex");
+    if (typeof rawRetryIndex === "string" && /^\d{1,8}$/.test(rawRetryIndex)) {
+      retryIndex = Number(rawRetryIndex);
+    }
 
     keyId = typeof rawKeyId === "string" ? rawKeyId : null;
     model = typeof rawModel === "string" ? rawModel : null;
@@ -93,9 +100,7 @@ export async function POST(request: Request) {
       }
     }
     messages = filterMessages(parsedMessages);
-    attachments = await parseAttachments(
-      formData.getAll("attachments").filter((item): item is File => item instanceof File),
-    );
+    files = formData.getAll("attachments").filter((item): item is File => item instanceof File);
   } else {
     const body = (await request.json().catch(() => null)) as
       | {
@@ -116,19 +121,21 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: "参数不完整。" }, { status: 400 });
   }
 
+  let savedQuestion = false;
   try {
+    const attachments = await parseAttachments(files);
     const lastUserMsg = messages[messages.length - 1];
 
     if (sessionId && lastUserMsg) {
-      await appendChatMessages(sessionId, [
-        {
-          role: lastUserMsg.role,
-          content: buildStoredChatUserMessage(lastUserMsg.content, attachments),
-        },
-      ]);
+      await appendChatMessage(sessionId, session.user.id, {
+        role: lastUserMsg.role,
+        content: buildStoredChatUserMessage(lastUserMsg.content, attachments),
+      }, retryIndex);
+      savedQuestion = lastUserMsg.role === "user";
     }
 
     const result = await createChatCompletion({
+      ownerId: session.user.id,
       keyId,
       model,
       messages,
@@ -137,18 +144,26 @@ export async function POST(request: Request) {
     });
 
     if (sessionId) {
-      await appendChatMessages(sessionId, [{ role: "assistant", content: result.content }]);
+      await appendChatMessage(sessionId, session.user.id, { role: "assistant", content: result.content });
     }
 
-    return NextResponse.json({ message: result.content, result });
+    return NextResponse.json({ message: imageSource({ role: "assistant", content: result.content }) ? "图片已生成" : result.content, result });
   } catch (error) {
     if (request.signal.aborted) {
       return new Response(null, { status: 499 });
     }
 
-    const message =
-      error instanceof Error ? error.message : "聊天请求失败，请稍后再试。";
+    const expected = error instanceof ProviderError;
+    if (!expected) console.error("Chat request failed", error);
+    const message = expected ? error.message : "聊天请求失败，请稍后再试。";
+    if (sessionId && savedQuestion) {
+      try {
+        await appendChatMessage(sessionId, session.user.id, { role: "error", content: message });
+      } catch (storageError) {
+        console.error("Failed to save chat error", storageError);
+      }
+    }
 
-    return NextResponse.json({ message }, { status: 400 });
+    return NextResponse.json({ message }, { status: expected ? error.status : 500 });
   }
 }
