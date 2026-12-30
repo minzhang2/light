@@ -30,7 +30,6 @@ function planImport(backup: ParsedBackup, existing: Existing[]) {
   }
   const skipped = new Map<string, number>();
   const inputs = new Map<string, ProviderInput>();
-  const validIds = new Set<string>();
   const items: BackupPreview["items"] = [];
   function skip(reason: string) {
     skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
@@ -38,13 +37,12 @@ function planImport(backup: ParsedBackup, existing: Existing[]) {
   backup.entries.forEach((entry, index) => {
     if ("reason" in entry) return skip(entry.reason);
     const { input } = entry;
-    const id = "row-" + index;
-    validIds.add(id);
     const known = credentials(input.baseUrl);
     const keys = input.keys.filter(({ secret }) => secret && !known.has(secret));
     if (input.keys.length ? !keys.length : known.has("")) return skip("地址、协议及密钥已存在");
     known.add("");
     for (const key of keys) if (key.secret) known.add(key.secret);
+    const id = "row-" + index;
     // Backup key IDs belong to the source database. Generate fresh IDs on import.
     inputs.set(id, { ...input, keys: keysForImport(keys) });
     items.push({
@@ -55,12 +53,7 @@ function planImport(backup: ParsedBackup, existing: Existing[]) {
   const preview: BackupPreview = {
     source: backup.source, items, skipped: Array.from(skipped, ([reason, count]) => ({ reason, count })),
   };
-  return { preview, inputs, validIds };
-}
-
-function retryableTransactionConflict(error: unknown) {
-  return Boolean(error && typeof error === "object" && "code" in error &&
-    (error.code === "P2034" || error.code === "P2002"));
+  return { preview, inputs };
 }
 
 export async function importBackup(ownerId: string, backup: ParsedBackup, selection?: string[]) {
@@ -72,40 +65,23 @@ export async function importBackup(ownerId: string, backup: ParsedBackup, select
     const existing = await prisma.keyProvider.findMany(query);
     return planImport(backup, existing).preview;
   }
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      return await prisma.$transaction(async (tx) => {
-        // Serialize imports per account. Two confirm requests can arrive before
-        // either one sees the other's rows, so dedupe must run after this lock.
-        const lockKey = orderKey(ownerId) + "_import_lock";
-        await tx.appConfig.upsert({
-          where: { key: lockKey },
-          create: { key: lockKey, value: randomUUID() },
-          update: { value: randomUUID() },
-        });
-        const existing = await tx.keyProvider.findMany({
-          ...query, select: { ...query.select, id: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        });
-        const { inputs, validIds } = planImport(backup, existing);
-        const selected = new Set(selection);
-        if ([...selected].some((id) => !validIds.has(id))) {
-          throw new ProviderError("供应商列表已变更，请重新预览。", 409);
-        }
-        const data = Array.from(inputs).filter(([id]) => selected.has(id))
-          .map(([, input]) => ({ id: randomUUID(), ownerId, ...providerData(input) }));
-        const result = await tx.keyProvider.createMany({ data });
-        // Same-batch rows share createdAt. Store the preview order explicitly.
-        const key = orderKey(ownerId);
-        const config = await tx.appConfig.findUnique({ where: { key } });
-        const order = readOrder(existing.map(({ id }) => id), config?.value);
-        order.normal.unshift(...data.map(({ id }) => id).reverse());
-        const value = JSON.stringify(order);
-        await tx.appConfig.upsert({ where: { key }, create: { key, value }, update: { value } });
-        return { imported: result.count };
-      }, { isolationLevel: "Serializable", timeout: 15000 });
-    } catch (error) {
-      if (!retryableTransactionConflict(error) || attempt === 2) throw error;
-    }
-  }
-  throw new ProviderError("导入请求冲突，请刷新后重试。", 409);
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.keyProvider.findMany({
+      ...query, select: { ...query.select, id: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+    const { inputs } = planImport(backup, existing);
+    const selected = new Set(selection);
+    const data = Array.from(inputs).filter(([id]) => selected.has(id))
+      .map(([, input]) => ({ id: randomUUID(), ownerId, ...providerData(input) }));
+    if (data.length !== selection.length) throw new ProviderError("供应商列表已变更，请重新预览。", 409);
+    const result = await tx.keyProvider.createMany({ data });
+    // Same-batch rows share createdAt. Store the preview order explicitly.
+    const key = orderKey(ownerId);
+    const config = await tx.appConfig.findUnique({ where: { key } });
+    const order = readOrder(existing.map(({ id }) => id), config?.value);
+    order.normal.unshift(...data.map(({ id }) => id).reverse());
+    const value = JSON.stringify(order);
+    await tx.appConfig.upsert({ where: { key }, create: { key, value }, update: { value } });
+    return { imported: result.count };
+  }, { isolationLevel: "Serializable", timeout: 15000 });
 }
