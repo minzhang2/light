@@ -13,18 +13,14 @@ type Existing = { protocol: string; baseUrl: string; credentials: Prisma.JsonVal
 
 function planImport(backup: ParsedBackup, existing: Existing[]) {
   const seen = new Map<string, Set<string>>();
-  function credentials(url: string) {
-    // The same endpoint/key should not be imported twice when an older record
-    // used the legacy OpenAI protocol label and the backup uses Responses.
-    // Protocol is still preserved on the imported record, but is not part of
-    // duplicate detection.
-    const id = url.replace(/\/+$/, "");
+  function credentials(protocol: string, url: string) {
+    const id = protocol + " " + url.replace(/\/+$/, "");
     const keys = seen.get(id) ?? new Set<string>();
     if (!seen.has(id)) seen.set(id, keys);
     return keys;
   }
   for (const provider of existing) {
-    const known = credentials(provider.baseUrl);
+    const known = credentials(provider.protocol, provider.baseUrl);
     known.add("");
     for (const key of readProviderKeys(provider.credentials)) known.add(key.secret);
   }
@@ -37,7 +33,7 @@ function planImport(backup: ParsedBackup, existing: Existing[]) {
   backup.entries.forEach((entry, index) => {
     if ("reason" in entry) return skip(entry.reason);
     const { input } = entry;
-    const known = credentials(input.baseUrl);
+    const known = credentials(input.protocol, input.baseUrl);
     const keys = input.keys.filter(({ secret }) => secret && !known.has(secret));
     if (input.keys.length ? !keys.length : known.has("")) return skip("地址、协议及密钥已存在");
     known.add("");
