@@ -138,12 +138,64 @@ export async function createProvider(ownerId: string, input: ProviderInput, copy
   });
 }
 
+function deletionData(updatedAt: Date) {
+  return { deletedAt: updatedAt, updatedAt, enabled: false, credentials: [] };
+}
+
+export async function clearProviders(ownerId: string, versions: ReadonlyMap<string, number>) {
+  return prisma.$transaction(async (tx) => {
+    const where = { ownerId, deletedAt: null };
+    const rows = await tx.keyProvider.findMany({ where, select: { id: true, updatedAt: true } });
+    const conflict = () => new ProviderError("供应商列表已变更，请刷新后重新确认清空。", 409);
+    if (!rows.length || rows.length !== versions.size) throw conflict();
+    let timestamp = Date.now();
+    for (const row of rows) {
+      const version = row.updatedAt.getTime();
+      if (versions.get(row.id) !== version) throw conflict();
+      timestamp = Math.max(timestamp, version + 1);
+    }
+    const { count } = await tx.keyProvider.updateMany({ where, data: deletionData(new Date(timestamp)) });
+    if (count !== rows.length) throw conflict();
+    await tx.appConfig.deleteMany({ where: { key: orderKey(ownerId) } });
+    return { deleted: count };
+  }, { isolationLevel: "Serializable" });
+}
+
 export async function updateProvider(
   ownerId: string,
   id: string,
   updatedAt: Date,
   change: { input: ProviderInput } | { enabled: boolean } | { delete: true },
 ) {
+  if ("delete" in change) {
+    return prisma.$transaction(async (tx) => {
+      const where = { id, ownerId, deletedAt: null };
+      const current = await tx.keyProvider.findUnique({ where });
+      if (!current) throw new ProviderError("供应商不存在。", 404);
+      if (current.updatedAt.getTime() !== updatedAt.getTime()) {
+        throw new ProviderError("供应商已变更，请刷新后重试。", 409);
+      }
+      const nextUpdatedAt = new Date(Math.max(Date.now(), updatedAt.getTime() + 1));
+      const provider = await tx.keyProvider.update({
+        where: { ...where, updatedAt },
+        data: deletionData(nextUpdatedAt),
+      });
+      const key = orderKey(ownerId);
+      const [config, rows] = await Promise.all([
+        tx.appConfig.findUnique({ where: { key } }),
+        tx.keyProvider.findMany({ where: { ownerId, deletedAt: null }, select: { id: true } }),
+      ]);
+      if (config) {
+        const order = readOrder(rows.map(({ id: providerId }) => providerId), config.value);
+        const result = await tx.appConfig.updateMany({
+          where: { key, updatedAt: config.updatedAt },
+          data: { value: JSON.stringify(order) },
+        });
+        if (!result.count) throw new ProviderError("供应商顺序刚刚变更，请刷新列表。", 409);
+      }
+      return toProviderSummary(provider);
+    }, { isolationLevel: "Serializable" });
+  }
   const where = { id, ownerId, deletedAt: null };
   const current = await prisma.keyProvider.findUnique({ where });
   if (!current) throw new ProviderError("供应商不存在。", 404);
@@ -157,9 +209,7 @@ export async function updateProvider(
   const nextUpdatedAt = new Date(Math.max(Date.now(), updatedAt.getTime() + 1));
   const data = "input" in change
     ? providerData(change.input, current)
-    : "delete" in change
-      ? { deletedAt: nextUpdatedAt, enabled: false, credentials: [] }
-      : change;
+    : change;
 
   try {
     const provider = await prisma.keyProvider.update({

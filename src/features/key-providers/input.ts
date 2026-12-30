@@ -178,6 +178,22 @@ export function parseProviderMutation(input: unknown) {
   return { value, updatedAt };
 }
 
+export function parseClearProviders(input: unknown) {
+  const { confirm, providers } = readObject(input);
+  if (confirm !== "clear-all" || !Array.isArray(providers) || !providers.length) {
+    throw new ProviderError("请确认要清空的供应商。");
+  }
+  const versions = new Map<string, number>();
+  for (const item of providers) {
+    const { value: { id }, updatedAt } = parseProviderMutation(item);
+    if (typeof id !== "string" || !id.trim() || id.length > 64 || versions.has(id)) {
+      throw new ProviderError("供应商列表无效，请刷新后重试。");
+    }
+    versions.set(id, updatedAt.getTime());
+  }
+  return versions;
+}
+
 export function parseProviderCreation(input: unknown) {
   const value = readObject(input);
   const provider = parseProviderInput(value);

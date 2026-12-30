@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   BoxIcon, ChevronRightIcon, FileUpIcon, PinIcon, PlusIcon,
-  RefreshCwIcon, SearchIcon, DownloadIcon,
+  RefreshCwIcon, SearchIcon, DownloadIcon, Trash2Icon,
 } from "lucide-react";
 
 import {
@@ -27,14 +27,24 @@ const listStyle = "overflow-hidden rounded-xl border border-[#e3e3e9] bg-card da
 const closedListKey = "keyProviders_closedOpen";
 
 export function ProviderManager() {
-  const { list, loading, loadError, busy, reload, save, toggle, remove, reorder } = useProviderManager();
+  const { list, loading, loadError, busy, reload, save, toggle, remove, clearAll, reorder } = useProviderManager();
   const { toast } = useToast();
   const [query, setQuery] = useState("");
   const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<ProviderSummary | null>();
-  const [pendingRemoval, setPendingRemoval] = useState<ProviderSummary | null>(null);
+  const [pendingRemoval, setPendingRemoval] = useState<ProviderSummary | "all" | null>(null);
   const [closedOpen, setClosedOpen] = useState(false);
   const searching = !!query.trim();
+
+  async function confirmRemoval() {
+    if (!pendingRemoval || !list || busy) return;
+    const all = pendingRemoval === "all";
+    const removed = all ? await clearAll(list.providers) : await remove(pendingRemoval);
+    if (!removed) return;
+    if (all) setQuery("");
+    setPendingRemoval(null);
+    setEditing(undefined);
+  }
 
   async function exportBackup() {
     try {
@@ -87,6 +97,7 @@ export function ProviderManager() {
         {providers.map((provider) => (
           <ProviderRow key={provider.id} provider={provider} disabled={Boolean(busy) || loading}
             pinned={list?.pinned.includes(provider.id) ?? false} onMove={reorder}
+            onRemove={() => setPendingRemoval(provider)}
             onEdit={() => setEditing(provider)} onToggle={(value) => void toggle(provider, value)} />
         ))}
       </ul>
@@ -115,6 +126,11 @@ export function ProviderManager() {
             <Button variant="ghost" className="h-7 rounded-lg px-2 text-xs" disabled={loading || Boolean(busy) || !list}
               onClick={() => void exportBackup()}>
               <DownloadIcon /> 导出备份
+            </Button>
+            <Button variant="ghost" className="h-7 rounded-lg px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={loading || Boolean(busy) || Boolean(loadError) || !list?.providers.length}
+              onClick={() => setPendingRemoval("all")}>
+              <Trash2Icon /> 清空所有
             </Button>
             <Button size="sm" disabled={loading || Boolean(busy) || !list}
               onClick={() => setEditing(null)}>
@@ -190,19 +206,24 @@ export function ProviderManager() {
         <AlertDialog open onOpenChange={(open) => { if (!open && !busy) setPendingRemoval(null); }}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>删除供应商</AlertDialogTitle>
-              <AlertDialogDescription>
-                删除「{pendingRemoval.name}」及其保存的密钥。
+              <AlertDialogTitle>{pendingRemoval === "all" ? "清空所有供应商？" : "删除供应商？"}</AlertDialogTitle>
+              <AlertDialogDescription className="break-words">
+                {pendingRemoval === "all" ? (
+                  <>将删除当前账号的全部 <strong>{list?.providers.length}</strong> 个供应商及其密钥，包括已关闭、已置顶和搜索结果之外的供应商。此操作无法撤销，建议先导出备份。</>
+                ) : (
+                  <>将删除「{pendingRemoval.name}」及其保存的 {pendingRemoval.keys.length} 个密钥。
+                    <span className="mt-1 block">{new URL(pendingRemoval.baseUrl).host}
+                      {pendingRemoval.keys.length === 1 && " · " + pendingRemoval.keys[0].masked}
+                    </span>
+                  </>
+                )}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <Button variant="outline" disabled={Boolean(busy)} onClick={() => setPendingRemoval(null)}>取消</Button>
-              <Button variant="destructive" disabled={Boolean(busy)} onClick={async () => {
-                if (await remove(pendingRemoval)) {
-                  setPendingRemoval(null);
-                  setEditing(undefined);
-                }
-              }}>删除供应商</Button>
+              <Button variant="destructive" disabled={Boolean(busy)} onClick={() => void confirmRemoval()}>
+                {busy ? "删除中…" : pendingRemoval === "all" ? "确认清空所有" : "删除供应商"}
+              </Button>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
@@ -211,12 +232,13 @@ export function ProviderManager() {
   );
 }
 
-function ProviderRow({ provider, disabled, onEdit, onToggle, pinned, onMove }: {
+function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, onMove }: {
   provider: ProviderSummary;
   pinned: boolean;
   onMove: (change: OrderChange) => void;
   disabled: boolean;
   onEdit: () => void;
+  onRemove: () => void;
   onToggle: (value: boolean) => void;
 }) {
   const { keys, models, modelTests, balance, enabled } = provider;
@@ -263,22 +285,26 @@ function ProviderRow({ provider, disabled, onEdit, onToggle, pinned, onMove }: {
           {dot}
           <span className={cn("truncate", !dot && "pl-3", keys.length === 1 && "font-mono text-[11px]")}>{keyLabel}</span>
         </span>
-        <span className="w-16 shrink-0" aria-hidden="true" />
-        <ChevronRightIcon className="size-[11px] text-muted-foreground" strokeWidth={2.5} />
+        <span className="w-24 shrink-0" aria-hidden="true" />
       </Button>
       <ProviderDragHandle id={provider.id} name={provider.name} disabled={disabled} onMove={onMove} onEdit={onEdit} />
       <Button variant="ghost" size="icon-xs" disabled={disabled} aria-pressed={pinned}
         aria-label={(pinned ? "取消置顶 " : "置顶 ") + provider.name} title={pinned ? "取消置顶" : "置顶"}
         onClick={() => onMove({ id: provider.id, pinned: !pinned })}
-        className={cn("absolute top-1/2 right-[71px] -translate-y-1/2 active:translate-y-[-50%] sm:right-[75px]",
+        className={cn("absolute top-1/2 right-[80px] -translate-y-1/2 active:translate-y-[-50%]",
           pinned ? "text-indigo-600 dark:text-indigo-300" : "text-muted-foreground pointer-fine:opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100")}>
         <PinIcon className={cn("size-3.5", pinned && "fill-current")} />
       </Button>
-      <span className="absolute top-1/2 right-[31px] flex -translate-y-1/2 sm:right-[35px]">
+      <span className="absolute top-1/2 right-10 flex -translate-y-1/2">
         <Switch size="sm" checked={enabled} disabled={disabled || !keys.length}
           className="cursor-pointer bg-zinc-300 data-[checked=true]:bg-[#1b1b22] dark:bg-muted dark:data-[checked=true]:bg-[#6559f5]"
           aria-label={`启用 ${provider.name}`} onCheckedChange={onToggle} />
       </span>
+      <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`删除 ${provider.name}`}
+        title="删除供应商" onClick={onRemove}
+        className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive active:translate-y-[-50%]">
+        <Trash2Icon className="size-3.5" />
+      </Button>
     </li>
   );
 }

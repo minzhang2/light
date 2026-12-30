@@ -113,6 +113,20 @@ export function useProviderManager() {
       return true;
     }), [run, toast]);
 
+  const clearAll = useCallback((providers: ProviderSummary[]) =>
+    run("delete", async () => {
+      const { deleted } = await providerRequest<{ deleted: number }>("", {
+        method: "DELETE",
+        body: JSON.stringify({
+          confirm: "clear-all",
+          providers: providers.map(({ id, updatedAt }) => ({ id, updatedAt })),
+        }),
+      });
+      setList((current) => current && { ...current, providers: [], pinned: [] });
+      toast({ tone: "success", message: `已清空 ${deleted} 个供应商。` });
+      return true;
+    }), [run, toast]);
+
   const reorder = useCallback((change: OrderChange) => run("order", async () => {
     const { pinned, normal } = await providerRequest<ProviderOrder>("", {
       method: "PATCH", body: JSON.stringify(change),
@@ -126,5 +140,5 @@ export function useProviderManager() {
     return true;
   }), [run]);
 
-  return { list, loading, loadError, busy, reload: load, save, toggle, remove, reorder };
+  return { list, loading, loadError, busy, reload: load, save, toggle, remove, clearAll, reorder };
 }
