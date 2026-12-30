@@ -16,6 +16,7 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
   const { toast } = useToast();
   const picker = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
+  const submitting = useRef(false);
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState<BackupPreview>();
   const [selected, setSelected] = useState(new Set<string>());
@@ -52,7 +53,10 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
   }
 
   async function submit() {
-    if (!file || busy) return;
+    if (!file || submitting.current) return;
+    // State updates are batched. A ref closes the short window where a rapid
+    // double-click could start two confirmation requests before `busy` renders.
+    submitting.current = true;
     setError("");
     setBusy(true);
     try {
@@ -76,6 +80,7 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
       setError(message);
       toast({ tone: "error", message });
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
