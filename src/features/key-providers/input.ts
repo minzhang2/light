@@ -186,11 +186,8 @@ export function parseClearProviders(input: unknown) {
   const versions = new Map<string, number>();
   for (const item of providers) {
     const { value: { id }, updatedAt } = parseProviderMutation(item);
-    if (typeof id !== "string" || !id.trim() || id.length > 64) {
+    if (typeof id !== "string" || !id.trim() || id.length > 64 || versions.has(id)) {
       throw new ProviderError("供应商列表无效，请刷新后重试。");
-    }
-    if (versions.has(id) && versions.get(id) !== updatedAt.getTime()) {
-      throw new ProviderError("供应商版本不一致，请刷新后重试。");
     }
     versions.set(id, updatedAt.getTime());
   }

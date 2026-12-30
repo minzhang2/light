@@ -115,12 +115,11 @@ export function useProviderManager() {
 
   const clearAll = useCallback((providers: ProviderSummary[]) =>
     run("delete", async () => {
-      const unique = new Map(providers.map((provider) => [provider.id, provider]));
       const { deleted } = await providerRequest<{ deleted: number }>("", {
         method: "DELETE",
         body: JSON.stringify({
           confirm: "clear-all",
-          providers: [...unique.values()].map(({ id, updatedAt }) => ({ id, updatedAt })),
+          providers: providers.map(({ id, updatedAt }) => ({ id, updatedAt })),
         }),
       });
       setList((current) => current && { ...current, providers: [], pinned: [] });
