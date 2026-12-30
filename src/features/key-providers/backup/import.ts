@@ -74,7 +74,7 @@ export async function importBackup(ownerId: string, backup: ParsedBackup, select
     const key = orderKey(ownerId);
     const config = await tx.appConfig.findUnique({ where: { key } });
     const order = readOrder(existing.map(({ id }) => id), config?.value);
-    order.normal.unshift(...data.map(({ id }) => id));
+    order.normal.unshift(...data.map(({ id }) => id).reverse());
     const value = JSON.stringify(order);
     await tx.appConfig.upsert({ where: { key }, create: { key, value }, update: { value } });
     return { imported: result.count };

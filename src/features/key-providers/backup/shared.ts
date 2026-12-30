@@ -5,7 +5,7 @@ import type { ProviderInput, ProviderProtocol } from "../types";
 export const maxRows = 2000;
 export type Row = Record<string, unknown>;
 export type Candidate = { input: ProviderInput } | { reason: string };
-export type ParsedBackup = { source: "CC Switch" | "Magpie"; entries: Candidate[] };
+export type ParsedBackup = { source: "CC Switch" | "Magpie" | "Light"; entries: Candidate[] };
 
 export function object(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};

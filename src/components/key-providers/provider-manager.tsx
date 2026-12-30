@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   BoxIcon, ChevronRightIcon, FileUpIcon, PinIcon, PlusIcon,
-  RefreshCwIcon, SearchIcon,
+  RefreshCwIcon, SearchIcon, DownloadIcon,
 } from "lucide-react";
 
 import {
@@ -21,19 +21,37 @@ import { cn } from "@/lib/utils";
 import { ProviderEditor } from "./provider-editor";
 import { BackupImporter } from "./backup-importer";
 import { useProviderManager } from "./use-provider-manager";
+import { useToast } from "@/components/ui/toast";
 
-const primaryAction = "h-7 rounded-lg bg-[#5145e5] px-2.5 text-xs text-white hover:bg-[#473bd3]";
 const listStyle = "overflow-hidden rounded-xl border border-[#e3e3e9] bg-card dark:border-border";
 const closedListKey = "keyProviders_closedOpen";
 
 export function ProviderManager() {
   const { list, loading, loadError, busy, reload, save, toggle, remove, reorder } = useProviderManager();
+  const { toast } = useToast();
   const [query, setQuery] = useState("");
   const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<ProviderSummary | null>();
   const [pendingRemoval, setPendingRemoval] = useState<ProviderSummary | null>(null);
   const [closedOpen, setClosedOpen] = useState(false);
   const searching = !!query.trim();
+
+  async function exportBackup() {
+    try {
+      const response = await fetch("/api/keys/export", { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `light-providers-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast({ tone: "success", message: "供应商备份已导出。" });
+    } catch {
+      toast({ tone: "error", message: "导出供应商失败，请稍后重试。" });
+    }
+  }
 
   useEffect(() => {
     try {
@@ -94,7 +112,11 @@ export function ProviderManager() {
               onClick={() => setImporting(true)}>
               <FileUpIcon /> 导入备份
             </Button>
-            <Button className={primaryAction} disabled={loading || Boolean(busy) || !list}
+            <Button variant="ghost" className="h-7 rounded-lg px-2 text-xs" disabled={loading || Boolean(busy) || !list}
+              onClick={() => void exportBackup()}>
+              <DownloadIcon /> 导出备份
+            </Button>
+            <Button size="sm" disabled={loading || Boolean(busy) || !list}
               onClick={() => setEditing(null)}>
               <PlusIcon /> 添加供应商
             </Button>

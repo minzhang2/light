@@ -87,7 +87,7 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
           <AlertDialogTitle>{preview ? preview.source + " · 导入预览" : "导入备份"}</AlertDialogTitle>
           <AlertDialogDescription>
             {preview ? "仅添加勾选的供应商，已有配置保持不变。缺少密钥的供应商将停用。" :
-              "从 CC Switch 或 Magpie 迁移供应商、接口地址、模型和 API Key。"}
+              "从 Light、CC Switch 或 Magpie 迁移供应商、接口地址、模型和 API Key。"}
           </AlertDialogDescription>
         </div>
         <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
@@ -109,6 +109,7 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
             <div className="space-y-1.5 text-sm leading-5 text-muted-foreground">
               <p><strong className="text-foreground">CC Switch</strong>　选择导出的 .sql 或自动备份的 .db 文件。</p>
               <p><strong className="text-foreground">Magpie</strong>　选择 .magpie-backup、providers.json 或自动备份 JSON。</p>
+              <p><strong className="text-foreground">Light</strong>　选择从 Key 管理导出的 light-providers JSON 文件。</p>
               <p>Magpie 自动备份通常不含密钥。要一起迁移密钥，请在导出时勾选包含密钥。</p>
             </div>
             <Input ref={password} type="password" autoComplete="new-password" maxLength={1024}

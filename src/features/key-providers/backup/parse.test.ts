@@ -103,3 +103,49 @@ test("Magpie encrypted backups authenticate the password and preserve usable key
   assert.equal(first.input.protocol, "responses");
   assert.deepEqual(first.input.keys.map(({ secret }) => secret), [sampleKey, "secondary"]);
 });
+
+test("Light backup exports restore protocol, credentials, order, and model settings", async () => {
+  const backup = {
+    format: "light-backup",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    providers: [
+      {
+        name: "First",
+        baseUrl: "https://first.example/v1",
+        protocol: "responses",
+        enabled: true,
+        models: ["gpt-image-2.6-sunburst"],
+        detectedModels: ["gpt-image-2.6-sunburst"],
+        modelCatalog: { defaultOnly: false, entries: [{ id: "gpt-image-2.6-sunburst", kind: "image" }] },
+        balance: null,
+        modelTests: [],
+        keys: [{ id: "first-key", secret: sampleKey, note: "team", concurrency: 2 }],
+      },
+      {
+        name: "Second",
+        baseUrl: "https://second.example/v1",
+        protocol: "openai",
+        enabled: false,
+        models: ["chat-model"],
+        detectedModels: [],
+        modelCatalog: { entries: [] },
+        balance: null,
+        modelTests: [],
+        keys: [],
+      },
+    ],
+  };
+  const parsed = await parseBackup(Buffer.from(JSON.stringify(backup)), "");
+  assert.equal(parsed.source, "Light");
+  assert.deepEqual(parsed.entries.map((entry) => "input" in entry ? entry.input.name : entry.reason), ["First", "Second"]);
+  const first = parsed.entries[0];
+  assert.ok("input" in first);
+  assert.equal(first.input.keys[0].secret, sampleKey);
+  assert.equal(first.input.keys[0].note, "team");
+  assert.equal(first.input.models[0], "gpt-image-2.6-sunburst");
+  const second = parsed.entries[1];
+  assert.ok("input" in second);
+  assert.equal(second.input.enabled, false);
+  await assert.rejects(parseBackup(Buffer.from(JSON.stringify({ ...backup, version: 9 })), ""));
+});

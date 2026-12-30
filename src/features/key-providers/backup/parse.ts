@@ -4,6 +4,7 @@ import { readDump, readSnapshot } from "./cc-database";
 import { ccBackup, ccJson } from "./cc-switch";
 import { autoBundle, magpieBackup, openMagpie } from "./magpie";
 import { json, object, type ParsedBackup } from "./shared";
+import { lightBackup } from "./light";
 
 export async function parseBackup(buffer: Buffer, password: string): Promise<ParsedBackup> {
   if (!buffer.length || buffer.length > maxBackupBytes) throw new ProviderError("请选择 64 MB 以内的非空备份文件。", 413);
@@ -12,6 +13,7 @@ export async function parseBackup(buffer: Buffer, password: string): Promise<Par
   if (/^(?:--|\/\*|PRAGMA|BEGIN|CREATE|INSERT|DROP)/i.test(text)) return ccBackup(readDump(text));
   const value = json(text);
   const root = object(value);
+  if (root.format === "light-backup") return lightBackup(root);
   if (root.format === "magpie-backup") return magpieBackup(await openMagpie(root, password));
   if (root.format === "magpie-auto-backup") return magpieBackup(autoBundle(root, text));
   const legacy = ccJson(root);

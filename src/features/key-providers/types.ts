@@ -89,7 +89,7 @@ export type ProviderList = {
 export const maxBackupBytes = 64 * 1024 * 1024;
 
 export type BackupPreview = {
-  source: "Magpie" | "CC Switch";
+  source: "Magpie" | "CC Switch" | "Light";
   items: {
     id: string;
     name: string;
