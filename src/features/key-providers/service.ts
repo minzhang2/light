@@ -138,24 +138,17 @@ export async function createProvider(ownerId: string, input: ProviderInput, copy
   });
 }
 
-function deletionData(updatedAt: Date) {
-  return { deletedAt: updatedAt, updatedAt, enabled: false, credentials: [] };
-}
-
 export async function clearProviders(ownerId: string, versions: ReadonlyMap<string, number>) {
   return prisma.$transaction(async (tx) => {
     const where = { ownerId, deletedAt: null };
     const rows = await tx.keyProvider.findMany({ where, select: { id: true, updatedAt: true } });
     const conflict = () => new ProviderError("供应商列表已变更，请刷新后重新确认清空。", 409);
-    if (!rows.length || rows.length !== versions.size) throw conflict();
-    let timestamp = Date.now();
+    if (rows.length !== versions.size) throw conflict();
     for (const row of rows) {
       const version = row.updatedAt.getTime();
       if (versions.get(row.id) !== version) throw conflict();
-      timestamp = Math.max(timestamp, version + 1);
     }
-    const { count } = await tx.keyProvider.updateMany({ where, data: deletionData(new Date(timestamp)) });
-    if (count !== rows.length) throw conflict();
+    const { count } = await tx.keyProvider.deleteMany({ where: { ownerId } });
     await tx.appConfig.deleteMany({ where: { key: orderKey(ownerId) } });
     return { deleted: count };
   }, { isolationLevel: "Serializable" });
@@ -175,11 +168,7 @@ export async function updateProvider(
       if (current.updatedAt.getTime() !== updatedAt.getTime()) {
         throw new ProviderError("供应商已变更，请刷新后重试。", 409);
       }
-      const nextUpdatedAt = new Date(Math.max(Date.now(), updatedAt.getTime() + 1));
-      const provider = await tx.keyProvider.update({
-        where: { ...where, updatedAt },
-        data: deletionData(nextUpdatedAt),
-      });
+      const provider = await tx.keyProvider.delete({ where: { id, ownerId } });
       const key = orderKey(ownerId);
       const [config, rows] = await Promise.all([
         tx.appConfig.findUnique({ where: { key } }),

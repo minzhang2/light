@@ -128,7 +128,7 @@ export function ProviderManager() {
               <DownloadIcon /> 导出备份
             </Button>
             <Button variant="ghost" className="h-7 rounded-lg px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
-              disabled={loading || Boolean(busy) || Boolean(loadError) || !list?.providers.length}
+              disabled={loading || Boolean(busy) || Boolean(loadError) || !list}
               onClick={() => setPendingRemoval("all")}>
               <Trash2Icon /> 清空所有
             </Button>
@@ -209,7 +209,7 @@ export function ProviderManager() {
               <AlertDialogTitle>{pendingRemoval === "all" ? "清空所有供应商？" : "删除供应商？"}</AlertDialogTitle>
               <AlertDialogDescription className="break-words">
                 {pendingRemoval === "all" ? (
-                  <>将删除当前账号的全部 <strong>{list?.providers.length}</strong> 个供应商及其密钥，包括已关闭、已置顶和搜索结果之外的供应商。此操作无法撤销，建议先导出备份。</>
+                  <>将永久删除当前账号在数据库中的全部供应商记录及密钥，包括已关闭、已置顶、搜索结果之外和此前已删除的记录。当前列表显示 <strong>{list?.providers.length ?? 0}</strong> 个。此操作无法撤销，建议先导出备份。</>
                 ) : (
                   <>将删除「{pendingRemoval.name}」及其保存的 {pendingRemoval.keys.length} 个密钥。
                     <span className="mt-1 block">{new URL(pendingRemoval.baseUrl).host}
@@ -288,23 +288,24 @@ function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, o
         <span className="w-24 shrink-0" aria-hidden="true" />
       </Button>
       <ProviderDragHandle id={provider.id} name={provider.name} disabled={disabled} onMove={onMove} onEdit={onEdit} />
-      <Button variant="ghost" size="icon-xs" disabled={disabled} aria-pressed={pinned}
-        aria-label={(pinned ? "取消置顶 " : "置顶 ") + provider.name} title={pinned ? "取消置顶" : "置顶"}
-        onClick={() => onMove({ id: provider.id, pinned: !pinned })}
-        className={cn("absolute top-1/2 right-[80px] -translate-y-1/2 active:translate-y-[-50%]",
-          pinned ? "text-indigo-600 dark:text-indigo-300" : "text-muted-foreground pointer-fine:opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100")}>
-        <PinIcon className={cn("size-3.5", pinned && "fill-current")} />
-      </Button>
-      <span className="absolute top-1/2 right-10 flex -translate-y-1/2">
+      <span className="absolute top-1/2 right-[54px] flex -translate-y-1/2 items-center gap-0.5">
+        <Button variant="ghost" size="icon-xs" disabled={disabled} aria-pressed={pinned}
+          aria-label={(pinned ? "取消置顶 " : "置顶 ") + provider.name} title={pinned ? "取消置顶" : "置顶"}
+          onClick={() => onMove({ id: provider.id, pinned: !pinned })}
+          className={cn(pinned ? "text-indigo-600 dark:text-indigo-300" : "text-muted-foreground pointer-fine:opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100")}>
+          <PinIcon className={cn("size-3.5", pinned && "fill-current")} />
+        </Button>
+        <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={`删除 ${provider.name}`}
+          title="删除供应商" onClick={onRemove}
+          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
+          <Trash2Icon className="size-3.5" />
+        </Button>
+      </span>
+      <span className="absolute top-1/2 right-2 flex -translate-y-1/2">
         <Switch size="sm" checked={enabled} disabled={disabled || !keys.length}
           className="cursor-pointer bg-zinc-300 data-[checked=true]:bg-[#1b1b22] dark:bg-muted dark:data-[checked=true]:bg-[#6559f5]"
           aria-label={`启用 ${provider.name}`} onCheckedChange={onToggle} />
       </span>
-      <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`删除 ${provider.name}`}
-        title="删除供应商" onClick={onRemove}
-        className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive active:translate-y-[-50%]">
-        <Trash2Icon className="size-3.5" />
-      </Button>
     </li>
   );
 }

@@ -3,9 +3,13 @@ import { test } from "node:test";
 import { discoverModels } from "./model-discovery";
 import { chatModels, importedModels, latestModels, splitModels, modelKind, modelLabel, refreshSelection } from "./models";
 import { groupModels } from "./model-order";
-import { parseCatalog, parseProviderCreation } from "./input";
+import { parseCatalog, parseClearProviders, parseProviderCreation } from "./input";
 import { moveProvider, parseOrderChange, readOrder } from "./provider-order";
 import { batchMessage, testMessage } from "./test-messages";
+
+test("clear-all accepts an empty visible list so previously soft-deleted rows can be purged", () => {
+  assert.equal(parseClearProviders({ confirm: "clear-all", providers: [] }).size, 0);
+});
 
 test("GPT imports prefer Sol, remove the retired ID and preserve non-GPT defaults", () => {
   assert.deepEqual(importedModels("responses", ["gpt-5.5", "gpt-6.1-sol"]), ["gpt-6.2-sol", "gpt-6.1-sol"]);

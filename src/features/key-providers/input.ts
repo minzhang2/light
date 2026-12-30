@@ -180,7 +180,7 @@ export function parseProviderMutation(input: unknown) {
 
 export function parseClearProviders(input: unknown) {
   const { confirm, providers } = readObject(input);
-  if (confirm !== "clear-all" || !Array.isArray(providers) || !providers.length) {
+  if (confirm !== "clear-all" || !Array.isArray(providers)) {
     throw new ProviderError("请确认要清空的供应商。");
   }
   const versions = new Map<string, number>();
