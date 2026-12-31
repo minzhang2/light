@@ -57,3 +57,7 @@ This version has breaking changes — APIs, conventions, and file structure may 
 - Use environment variables for configuration
 - Implement proper authentication checks on API routes
 <!-- END:nextjs-agent-rules -->
+
+## Git commits
+
+- Whenever `dev.db` has changes, include them in the next commit, even if they are unrelated to the code changes.
