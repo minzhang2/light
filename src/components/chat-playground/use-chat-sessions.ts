@@ -179,10 +179,7 @@ export function useChatSessions(
           turn, prepared, sessionId: session.sessionId, signal: controller.signal,
           onCreated(id) {
             updateSession(localId, { sessionId: id });
-            if (activeKeyRef.current === localId) {
-              previousUrlId.current = id;
-              updateUrl(id);
-            }
+            if (activeKeyRef.current === localId) updateUrl(id);
             refreshHistory();
           },
         });
@@ -212,9 +209,6 @@ export function useChatSessions(
   function navigate(id: string | null) {
     if (id && id === activeSessionId && !loadFailed) return;
     select(id);
-    // Native history updates feed back through useSearchParams. Mark our own
-    // navigation first so that feedback cannot select a second draft.
-    previousUrlId.current = id;
     updateUrl(id);
   }
 
