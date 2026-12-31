@@ -21,10 +21,16 @@ export function parseOrderChange(input: unknown): OrderChange {
 export function readOrder(ids: string[], value?: string): ProviderOrder {
   const available = new Set(ids);
   const saved = value ? JSON.parse(value) as Partial<ProviderOrder> : {};
-  const take = (items?: string[]) => Array.isArray(items) ? items.filter((id) => available.delete(id)) : [];
-  const pinned = take(saved.pinned);
-  const normal = take(saved.normal);
-  return { pinned, normal: [...available, ...normal] };
+  // Keep membership checks pure. In production SWC inlined a mutating
+  // filter after the spread of available, duplicating every saved normal ID.
+  const valid = (items?: string[]) =>
+    Array.isArray(items) ? [...new Set(items)].filter((id) => available.has(id)) : [];
+  const pinned = valid(saved.pinned);
+  const pinnedIds = new Set(pinned);
+  const normal = valid(saved.normal).filter((id) => !pinnedIds.has(id));
+  const ordered = new Set([...pinned, ...normal]);
+  const added = [...available].filter((id) => !ordered.has(id));
+  return { pinned, normal: [...added, ...normal] };
 }
 
 export function moveProvider(order: ProviderOrder, change: OrderChange): ProviderOrder {

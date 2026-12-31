@@ -16,6 +16,12 @@ const datasourceUrl = isVercelProduction
 
 export default defineConfig({
   schema: "prisma/schema.prisma",
+  // @@ignore hides the legacy model from Prisma Client only. Exclude it
+  // from PostgreSQL schema sync so db push neither creates nor drops it.
+  ...(/^postgres(?:ql)?:\/\//i.test(datasourceUrl ?? "") && {
+    experimental: { externalTables: true },
+    tables: { external: ["public.ManagedKey"] },
+  }),
   migrations: {
     path: "prisma/migrations",
   },

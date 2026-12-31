@@ -76,6 +76,20 @@ test("test feedback includes the failed model or the response latency", () => {
   assert.match(batchMessage([test, { ...test, ok: false, message: "HTTP 404" }]).message, /1 个没有响应.*demo.*404/);
 });
 
+test("a saved import order returns each of 101 providers exactly once", () => {
+  const ids = Array.from({ length: 101 }, (_, index) => `provider-${index}`);
+  const normal = [...ids].reverse();
+  const saved = JSON.stringify({ pinned: [], normal });
+  assert.deepEqual(readOrder(ids, saved), { pinned: [], normal });
+});
+
+test("provider order ignores stale and repeated IDs, prioritizes pins and prepends new rows", () => {
+  const saved = JSON.stringify({ pinned: ["a", "a", "gone"], normal: ["b", "a", "gone", "b", "c"] });
+  assert.deepEqual(readOrder(["a", "b", "c", "new"], saved), {
+    pinned: ["a"], normal: ["new", "b", "c"],
+  });
+});
+
 test("provider positions preserve separate pinned and regular groups and reject invalid moves", () => {
   const order = readOrder(["a", "b", "c", "d"]);
   const pinned = moveProvider(order, { id: "b", pinned: true });

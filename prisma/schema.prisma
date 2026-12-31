@@ -27,9 +27,8 @@ model User {
   @@index([role])
 }
 
-/// Retained as an ignored storage table so existing installations are not
-/// dropped when the new provider schema is pushed. The application no longer
-/// reads or writes this legacy model.
+/// Legacy storage. Excluded from PostgreSQL schema sync in prisma.config.ts
+/// and from Prisma Client via @@ignore.
 model ManagedKey {
   id              String    @id @default(cuid())
   name            String
