@@ -1,6 +1,7 @@
 import { parseProviderEndpoint } from "./input";
-import { isConversational } from "./models";
-import type { Discovery, ModelCatalog, ModelTest, ProviderProtocol } from "./types";
+import { isConversational, modelKind } from "./models";
+import { probeCosts } from "./probe-costs";
+import type { Discovery, ModelCatalog, ModelDetail, ModelTest, ProbeResult, ProviderProtocol } from "./types";
 
 export const protocolLabels = {
   openai: "OpenAI",
@@ -19,11 +20,10 @@ export type ProtocolProbe = {
 
 export function protocolTargets(address: string): ProtocolProbe[] {
   const url = parseProviderEndpoint(address);
-  const path = url.pathname.replace(/\/+$/, "").replace(/\/(?:chat\/completions|responses|messages|models)$/i, "");
+  const path = url.pathname.replace(/\/+$/, "").replace(/\/(?:chat\/completions|responses|(?:v1\/)?messages|models)$/i, "");
   return (Object.keys(protocolLabels) as ProviderProtocol[]).map((protocol) => ({
     protocol,
-    // The Anthropic client adds v1/messages itself and can also try messages.
-    baseUrl: url.origin + (protocol === "anthropic" ? path.replace(/\/v1$/i, "") : path),
+    baseUrl: url.origin + (protocol === "anthropic" ? path.replace(/\/v1$/i, "") : path || "/v1"),
     state: "waiting",
   }));
 }
@@ -31,63 +31,80 @@ export function protocolTargets(address: string): ProtocolProbe[] {
 type ProbeOptions = {
   targets: ProtocolProbe[];
   trial: string;
-  fallback: string[];
+  selected: string[];
+  detectedModels: string[];
   catalog: ModelCatalog;
   signal: AbortSignal;
   discover: (target: ProtocolProbe) => Promise<Discovery>;
-  test: (target: ProtocolProbe, model: string) => Promise<ModelTest>;
+  test: (target: ProtocolProbe, model: string) => Promise<ProbeResult>;
   onChange: (rows: ProtocolProbe[]) => void;
   messageFor: (error: unknown) => string;
 };
 
+function candidates(ids: string[], details: Map<string, ModelDetail>) {
+  return [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
+    .filter((id) => isConversational(details.get(id)?.kind ?? modelKind(id)))
+    .map((id) => {
+      const name = id.toLowerCase().split("/").pop() ?? "";
+      const price = Object.hasOwn(probeCosts, name) ? probeCosts[name] : Infinity;
+      const cost = /(?:^|[-_:])free$/i.test(name) ? 0 : details.get(id)?.probeCost ?? price;
+      return { id, name, cost };
+    })
+    .sort((a, b) => a.cost === b.cost ? 0 : a.cost - b.cost);
+}
+
+function pick(models: ReturnType<typeof candidates>, protocol: ProviderProtocol) {
+  const preferred = models.find(({ name }) => {
+    if (protocol === "responses") return /^(?:gpt-|codex|o\d)/.test(name);
+    return name.startsWith("claude") === (protocol === "anthropic");
+  });
+  return preferred?.id ?? models[0]?.id;
+}
+
 export async function probeProtocols(options: ProbeOptions) {
-  const { targets, signal, trial, catalog, fallback, discover, test, onChange, messageFor } = options;
+  const { targets, signal, trial, catalog, selected, detectedModels, discover, test, onChange, messageFor } = options;
+  signal.throwIfAborted();
   const rows = [...targets];
-  const overrides = new Map(catalog.entries.filter((entry) => entry.custom).map((entry) => [entry.id, entry.kind]));
-  // Chat Completions and Responses use the same model list and authentication.
-  const lists = new Map<string, { ids: string[]; error?: string }>();
-  for (const [index, target] of targets.entries()) {
+  const details = new Map(catalog.entries.map((entry) => [entry.id, entry]));
+  let models = candidates(selected, details);
+  if (!models.length) models = candidates(detectedModels, details);
+  let listError: string | undefined;
+  if (!trial.trim() && !models.length) {
+    onChange([...rows]);
+    // Both OpenAI protocols share the same list. Merge the Anthropic list if available.
+    const lists = await Promise.allSettled(targets.filter((row) => row.protocol !== "responses").map(discover));
     signal.throwIfAborted();
-    const update = (patch: Partial<ProtocolProbe>) => {
-      rows[index] = { ...rows[index], ...patch };
-      onChange([...rows]);
-    };
-    update({ state: "running" });
-    const anthropic = target.protocol === "anthropic";
-    const family = anthropic ? "anthropic" : "openai";
-    let model = trial.trim();
-    if (!model) {
-      let list = lists.get(family);
-      if (!list) {
-        try {
-          const data = await discover(target);
-          const ids = data.catalog.entries.filter((entry) => isConversational(overrides.get(entry.id) ?? entry.kind))
-            .map((entry) => entry.id);
-          list = { ids };
-        } catch (error) {
-          signal.throwIfAborted();
-          list = { ids: [], error: messageFor(error) };
-        }
-        lists.set(family, list);
-      }
-      signal.throwIfAborted();
-      const ids = list.error ? [...(lists.get("openai")?.ids ?? []), ...fallback] : list.ids;
-      const match = anthropic ? /(?:^|\/)claude/i : /(?:^|\/)(?:gpt-|o\d)/i;
-      model = ids.find((id) => match.test(id)) ?? ids[0];
-      if (!model) {
-        update({ state: "done", error: list.error ?? "没有可试用的对话模型，请手动填写试用模型。" });
+    const ids: string[] = [];
+    for (const list of lists) {
+      if (list.status === "rejected") {
+        listError ??= messageFor(list.reason);
         continue;
       }
+      ids.push(...list.value.models);
+      for (const entry of list.value.catalog.entries) {
+        if (!details.get(entry.id)?.custom) details.set(entry.id, entry);
+      }
     }
-    update({ model });
+    models = candidates(ids, details);
+  }
+
+  await Promise.all(targets.map(async (target, index) => {
+    signal.throwIfAborted();
+    const model = trial.trim() || pick(models, target.protocol);
+    const update = (patch: Partial<ProtocolProbe>) => {
+      rows[index] = { ...target, model, state: "done", ...patch };
+      onChange([...rows]);
+    };
+    if (!model) return update({ error: listError ?? "没有可试用的对话模型，请手动填写试用模型。" });
+    update({ state: "running" });
     try {
-      const result = await test(target, model);
+      const { resolvedBase, ...result } = await test(target, model);
       signal.throwIfAborted();
-      update({ state: "done", result, error: result.ok ? undefined : result.message });
+      update({ result, baseUrl: resolvedBase ?? target.baseUrl, error: result.ok ? undefined : result.message });
     } catch (error) {
       signal.throwIfAborted();
-      update({ state: "done", error: messageFor(error) });
+      update({ error: messageFor(error) });
     }
-  }
+  }));
   return rows;
 }

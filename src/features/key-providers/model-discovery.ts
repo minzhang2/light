@@ -13,6 +13,13 @@ function modalities(value: unknown) {
 
 function detail(id: string, raw: unknown): ModelDetail {
   const entry = record(raw);
+  const pricing = record(entry.pricing);
+  const perToken = (value: unknown) => typeof value === "number" || (typeof value === "string" && value.trim())
+    ? Number(value) : NaN;
+  const prompt = perToken(pricing.prompt);
+  const completion = perToken(pricing.completion);
+  const probeCost = entry.free === true ? 0 : prompt >= 0 && completion >= 0
+    ? (100 * prompt + 16 * completion) * 1_000_000 : NaN;
   const architecture = record(entry.architecture);
   const capabilities = record(entry.capabilities);
   const context = Number(entry.context_length ?? entry.context_window ?? entry.max_context_tokens ??
@@ -36,7 +43,7 @@ function detail(id: string, raw: unknown): ModelDetail {
   const released = typeof date === "string" && /^\d{4}-\d\d-\d\d/.test(date) && Number.isFinite(Date.parse(date))
     ? date.slice(0, 10) : undefined;
   return {
-    id, kind, ...(Number.isSafeInteger(context) && context > 0 ? { context } : {}),
+    id, kind, ...(Number.isFinite(probeCost) && { probeCost }), ...(Number.isSafeInteger(context) && context > 0 ? { context } : {}),
     ...(maker && { maker }), ...(released && { released }),
   };
 }

@@ -33,6 +33,7 @@ export async function requestChatProvider(target: URL, options: {
   headers: Record<string, string>;
   body?: string | Buffer;
   maxBytes?: number;
+  stopAfterLine?: (line: string) => boolean;
   signal: AbortSignal;
 }) {
   const url = parseProviderEndpoint(target.href);
@@ -65,11 +66,18 @@ export async function requestChatProvider(target: URL, options: {
           }
           const chunks: Buffer[] = [];
           let size = 0;
+          const stop = status >= 200 && status < 300 ? options.stopAfterLine : undefined;
+          let partial = "";
           for await (const chunk of incoming) {
             const bytes = Buffer.from(chunk);
             size += bytes.length;
             if (size > (options.maxBytes ?? 4 * 1024 * 1024)) throw new ProviderError("供应商响应体积过大。");
             chunks.push(bytes);
+            if (stop) {
+              const lines = (partial + bytes.toString("utf8")).split("\n");
+              partial = lines.pop() ?? "";
+              if (lines.some(stop)) break;
+            }
           }
           const body = [204, 205, 304].includes(status) ? null : Buffer.concat(chunks).toString("utf8");
           resolve(new Response(body, {

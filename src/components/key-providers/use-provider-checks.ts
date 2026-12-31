@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "@/components/ui/toast";
 import {
-  maxProviderModels, type CheckRequest, type ModelTest, type Balance, type Discovery, type ModelCatalog,
+  maxProviderModels, type CheckRequest, type ProbeResult, type ModelTest, type Balance, type Discovery, type ModelCatalog,
   type ProviderConnection, type ProviderProtocol, type ProviderSummary,
 } from "@/features/key-providers/types";
 import { isConversational, modelKind, refreshSelection } from "@/features/key-providers/models";
@@ -195,12 +195,12 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
       if (mode === "protocol") {
         if (trial.trim() && !canChat(trial.trim())) return report("请填写对话模型用于协议检测。", true);
         const targets = protocolTargets(connection.baseUrl);
-        showProgress("正在逐项检测协议…");
+        showProgress("正在检测三种协议…");
         const results = await probeProtocols({
           targets, trial, signal, catalog, messageFor, onChange: setProbes,
-          fallback: [...detectedModels, ...selected].filter(canChat),
+          selected, detectedModels,
           discover: ({ protocol, baseUrl }) => send<Discovery>({ ...connection, protocol, baseUrl, action: "detect" }),
-          test: ({ protocol, baseUrl }, model) => send<ModelTest>({ ...connection, protocol, baseUrl, action: "test", model }),
+          test: ({ protocol, baseUrl }, model) => send<ProbeResult>({ ...connection, protocol, baseUrl, action: "probe", model }),
         });
         const count = results.filter((row) => row.result?.ok).length;
         report(count ? `检测完成，${count} 种协议通过。请选择要使用的结果。` : "本次检测均未通过，请查看各项原因。", !count);

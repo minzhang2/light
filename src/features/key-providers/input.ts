@@ -123,12 +123,13 @@ export function parseCatalog(input: unknown): ModelCatalog {
     ...(at ? { at: timestamp(at) } : {}), defaultOnly: defaultOnly === true,
     ...(manualIds !== undefined ? { manualIds: parseModels(manualIds) } : {}),
     entries: entries.map((item) => {
-      const { id, kind, context, custom, maker, released } = readObject(item);
+      const { id, kind, context, custom, maker, released, probeCost } = readObject(item);
       if (!isModelId(id) || typeof kind !== "string" || !Object.hasOwn(modelKinds, kind) ||
           (context !== undefined && (typeof context !== "number" || !Number.isSafeInteger(context) || context <= 0))) {
         throw new ProviderError("模型类型或上下文长度无效。");
       }
       return {
+        ...(typeof probeCost === "number" && Number.isFinite(probeCost) && probeCost >= 0 && { probeCost }),
         id, kind: kind as ModelKind, ...(context ? { context } : {}), custom: custom === true,
         ...(typeof maker === "string" && modelMaker(maker) === maker && { maker }),
         ...(typeof released === "string" && /^\d{4}-\d\d-\d\d$/.test(released) && Number.isFinite(Date.parse(released)) && { released }),
@@ -231,7 +232,7 @@ export function parseCheckRequest(input: unknown): CheckRequest {
   }
   const { action } = value;
   if (action === "detect" || action === "balance") return { ...connection, ...saved, action };
-  if ((action === "test" || action === "vision" || action === "image" || action === "edit") && isModelId(value.model)) {
+  if ((action === "probe" || action === "test" || action === "vision" || action === "image" || action === "edit") && isModelId(value.model)) {
     return { ...connection, ...saved, action, model: value.model.trim() };
   }
   throw new ProviderError("请选择要测试的模型。");

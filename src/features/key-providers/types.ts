@@ -14,7 +14,7 @@ export const modelKinds = {
 };
 export type ModelKind = keyof typeof modelKinds;
 export type ModelDetail = {
-  id: string; kind: ModelKind; context?: number; custom?: boolean; maker?: string; released?: string;
+  id: string; kind: ModelKind; probeCost?: number; context?: number; custom?: boolean; maker?: string; released?: string;
 };
 export type ModelCatalog = { entries: ModelDetail[]; at?: string; defaultOnly?: boolean; manualIds?: string[] };
 export type Discovery = { models: string[]; catalog: ModelCatalog };
@@ -47,6 +47,8 @@ export type ModelTest = {
   at: string;
 };
 
+export type ProbeResult = ModelTest & { resolvedBase?: string };
+
 export type ProviderConnection = {
   baseUrl: string;
   protocol: ProviderProtocol;
@@ -57,6 +59,7 @@ export type ProviderConnection = {
 
 export type CheckRequest = ProviderConnection & (
   | { action: "detect" }
+  | { action: "probe"; model: string }
   | { action: "balance" }
   | { action: "image" | "edit"; model: string }
   | { action: "test" | "vision"; model: string }

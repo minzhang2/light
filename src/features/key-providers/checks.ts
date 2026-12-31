@@ -7,6 +7,7 @@ import { buildOpenAiRequestBody, buildRelativePaths, resolveOpenAiRequestTargets
 import { prisma } from "@/lib/prisma";
 import { extractAnthropicText, extractOpenAiText } from "@/lib/provider-response-parser";
 import { ProviderError } from "./input";
+import { runProtocolProbe } from "./probe-request";
 import { readBalance } from "./balance";
 import { discoverModels } from "./model-discovery";
 import { readProviderKeys } from "./service";
@@ -35,7 +36,7 @@ async function resolveSecret(ownerId: string, input: CheckRequest) {
 // A 256px white PNG for explicitly requested image tests.
 const samplePng = "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAACWUlEQVR42u3UMQEAAAzCMPybBgNzsERCj6bAW5EADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMALgPmUDvF0QYlBwAAAABJRU5ErkJggg==";
 
-type ModelRequest = Exclude<CheckRequest, { action: "balance" }>;
+type ModelRequest = Exclude<CheckRequest, { action: "balance" | "probe" }>;
 type Target = { url: URL; body?: string | Buffer; contentType?: string };
 
 async function requestTargets(input: ModelRequest): Promise<Target[]> {
@@ -145,6 +146,7 @@ function validateReply(raw: string, protocol: ProviderProtocol) {
 
 export async function checkProvider(ownerId: string, input: CheckRequest, requestSignal: AbortSignal) {
   const secret = await resolveSecret(ownerId, input);
+  if (input.action === "probe") return runProtocolProbe(input, secret, requestSignal, requestChatProvider);
   if (input.action === "balance") return readBalance(input.baseUrl, secret, requestSignal);
   const image = input.action === "image" || input.action === "edit";
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(image ? 120_000 : 30_000)]);

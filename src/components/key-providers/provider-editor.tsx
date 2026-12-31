@@ -78,7 +78,7 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
   }
 
   function check(mode: Parameters<typeof checks.run>[0], model?: string) {
-    void checks.run(mode, connection(keys[0]), models, { model });
+    void checks.run(mode, connection(keys[0]), mode === "protocol" ? chosen ?? [] : models, { model });
   }
 
   function checkBalance(row: KeyRow) {
@@ -161,7 +161,7 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button variant="outline" disabled={disabled} onClick={() => check("protocol")}>检测协议</Button>
                 <Input aria-label="试用模型" className="min-w-32 flex-1" value={checks.trial} disabled={disabled}
-                  placeholder="试用模型，检测协议时留空自动选择" maxLength={160}
+                  placeholder="试用模型，留空优先从已选模型中挑选" maxLength={160}
                   onChange={(event) => checks.setTrial(event.target.value)} />
                 <Button variant="outline" disabled={disabled} onClick={() => check("single")}>测试单个模型</Button>
               </div>
@@ -170,7 +170,7 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
                   checks.applyProtocol(row, row.baseUrl !== endpoint?.href.replace(/\/+$/, ""));
                   updateAddress(row.baseUrl);
                 }} />}
-              <p className="text-[11.5px] leading-4 text-muted-foreground">检测会逐项测试三种协议，可能产生费用。批量测试仅请求对话模型。</p>
+              <p className="text-[11.5px] leading-4 text-muted-foreground">检测会并行测试三种协议，可能产生费用。批量测试仅请求对话模型。</p>
             </div>
           </Field>
 
