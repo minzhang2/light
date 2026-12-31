@@ -2,6 +2,17 @@ import { prisma } from "@/lib/prisma";
 import { composerModels } from "@/features/key-providers/models";
 import { withChatKey } from "./service/key-limits";
 import { requestImage } from "./service/image-request";
+import { imageTypes } from "./image-message";
+import { automaticImageTarget } from "./image-routing";
+import { previousGeneratedImage } from "./service/image-tool-attachment";
+import {
+  imageToolDefinition,
+  imageToolInstructions,
+  imageToolUnsupported,
+  parseTextImageToolCall,
+  readImageToolCall,
+  type ImageToolCall,
+} from "./service/image-tool";
 import { parseCatalog, ProviderError } from "@/features/key-providers/input";
 import { readProviderKeys, readProviderModels } from "@/features/key-providers/service";
 import { requestChatProvider } from "./service/provider-request";
@@ -342,6 +353,7 @@ export async function listChatKeyOptions(ownerId: string): Promise<ChatKeyOption
       name: provider.name,
       ...options,
       defaultModel,
+      supportsImageTool: provider.protocol === "responses",
     }];
   });
 }
@@ -352,16 +364,27 @@ export async function createChatCompletion(input: {
   model: string;
   messages: ChatMessageInput[];
   attachments?: ChatAttachmentInput[];
+  imageTool?: boolean;
+  autoImage?: boolean;
+  sessionId?: string | null;
   signal?: AbortSignal;
 }): Promise<ChatCompletionResult> {
   const key = await prisma.keyProvider.findUnique({
     where: { id: input.keyId, ownerId: input.ownerId, deletedAt: null },
+    select: {
+      id: true, enabled: true, protocol: true, name: true, baseUrl: true, credentials: true, models: true, modelCatalog: true,
+    },
   });
   if (!key) throw new ProviderError("未找到对应的供应商。");
   if (!key.enabled) throw new ProviderError("当前供应商已停用。");
 
-  const messages = normalizeChatMessages(input.messages);
   const attachments = input.attachments ?? [];
+  const last = input.messages.at(-1);
+  const messages = normalizeChatMessages(input.messages);
+  if (attachments.length && last?.role === "user" && !last.content.trim()) {
+    if (messages.length === 20) messages.shift();
+    messages.push({ role: "user", content: "" });
+  }
 
   if (messages.length === 0) {
     throw new ProviderError("至少需要一条有效消息。");
@@ -373,13 +396,20 @@ export async function createChatCompletion(input: {
     throw new ProviderError("当前模型不属于所选 key 的可用模型。");
   }
 
-  return withChatKey(key.id, readProviderKeys(key.credentials), async (credential, recordUsage) => {
-    if (allowed.imageModels.includes(input.model)) {
-      const last = input.messages.at(-1);
+  const imageModel = allowed.imageModels.includes(input.model);
+  if (input.imageTool && (key.protocol !== "responses" || imageModel)) {
+    throw new ProviderError("当前模型不支持通过 Responses 调用生图工具。");
+  }
+
+  const imageAttachments = attachments.filter((file) => imageTypes.includes(file.mimeType));
+  const allowTool = Boolean(input.autoImage && !imageModel && !input.imageTool);
+  const completion = await withChatKey<ChatCompletionResult | ImageToolCall>(key.id, readProviderKeys(key.credentials), async (credential, recordUsage) => {
+    if (imageModel || input.imageTool) {
       const content = await requestImage({
         baseUrl: key.baseUrl, secret: credential.secret, model: input.model,
         prompt: last?.role === "user" ? last.content.trim() : "",
-        editOnly: allowed.editModels.includes(input.model), attachments, signal: input.signal, recordUsage,
+        editOnly: allowed.editModels.includes(input.model), attachments,
+        useResponsesTool: input.imageTool, signal: input.signal, recordUsage,
       });
       return { content, model: input.model, keyName: key.name };
     }
@@ -392,7 +422,7 @@ export async function createChatCompletion(input: {
       const requestMessages = buildAnthropicMessages(messages, attachments);
 
       const paths = buildRelativePaths(key.baseUrl, "messages");
-      const send = (path: string) => requestChatProvider(joinBaseUrl(key.baseUrl, path), {
+      const send = (path: string, textTool = false) => requestChatProvider(joinBaseUrl(key.baseUrl, path), {
         headers: {
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
@@ -402,13 +432,24 @@ export async function createChatCompletion(input: {
           model: input.model,
           max_tokens: 2048,
           messages: requestMessages,
+          ...(allowTool ? { system: imageToolInstructions(imageAttachments.length, textTool) } : {}),
+          ...(allowTool && !textTool ? { tools: [imageToolDefinition("anthropic")] } : {}),
         }),
         signal: requestSignal,
       });
-      let response = await send(paths[0]);
-      if (paths[1] && [404, 405].includes(response.status)) response = await send(paths[1]);
+      let path = paths[0];
+      let response = await send(path);
+      if (paths[1] && [404, 405].includes(response.status)) {
+        path = paths[1];
+        response = await send(path);
+      }
 
-      const providerResponse = await parseProviderResponse(response, credential.secret);
+      let providerResponse = await parseProviderResponse(response, credential.secret);
+      const useTextTool = allowTool && imageToolUnsupported(response.status, providerResponse.rawText);
+      if (useTextTool) {
+        response = await send(path, true);
+        providerResponse = await parseProviderResponse(response, credential.secret);
+      }
 
       if (!response.ok) {
         throw new ProviderError(buildProviderRequestErrorMessage(providerResponse, response.status));
@@ -416,6 +457,13 @@ export async function createChatCompletion(input: {
 
       recordUsage(providerResponse.payload);
       const content = extractProviderContent(providerResponse, "anthropic");
+      if (allowTool) {
+        const call = useTextTool ? parseTextImageToolCall(content) : readImageToolCall(
+          providerResponse.payload, "anthropic",
+          providerResponse.format === "event-stream" ? providerResponse.rawText : undefined,
+        );
+        if (call) return call;
+      }
 
       if (!content) {
         throw new ProviderError(buildEmptyProviderResponseMessage(providerResponse, "anthropic"));
@@ -433,21 +481,32 @@ export async function createChatCompletion(input: {
     let lastErrorMessage = "聊天请求失败，请稍后再试。";
 
     for (const target of requestTargets) {
-      const response = await requestChatProvider(target.url, {
-        headers: {
-          authorization: `Bearer ${credential.secret}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(
-          buildOpenAiRequestBody({
-            target,
-            model: input.model,
-            messages: requestMessages,
+      const send = (textTool = false) => {
+        const instructions = allowTool ? imageToolInstructions(imageAttachments.length, textTool) : undefined;
+        const messages = instructions && target.mode === "chat_completions"
+          ? [{ role: "system" as const, content: instructions }, ...requestMessages]
+          : requestMessages;
+        return requestChatProvider(target.url, {
+          headers: {
+            authorization: `Bearer ${credential.secret}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            ...buildOpenAiRequestBody({ target, model: input.model, messages }),
+            ...(instructions && target.mode === "responses" ? { instructions } : {}),
+            ...(allowTool && !textTool ? { tools: [imageToolDefinition(target.mode)] } : {}),
           }),
-        ),
-        signal: requestSignal,
-      });
-      const providerResponse = await parseProviderResponse(response, credential.secret);
+          signal: requestSignal,
+        });
+      };
+
+      let response = await send();
+      let providerResponse = await parseProviderResponse(response, credential.secret);
+      const useTextTool = allowTool && imageToolUnsupported(response.status, providerResponse.rawText);
+      if (useTextTool) {
+        response = await send(true);
+        providerResponse = await parseProviderResponse(response, credential.secret);
+      }
       const isHtmlResponse = providerResponse.contentType?.includes("text/html");
       if (!response.ok) {
         lastErrorMessage = buildProviderRequestErrorMessage(providerResponse, response.status);
@@ -458,6 +517,13 @@ export async function createChatCompletion(input: {
       const content = isHtmlResponse
         ? ""
         : extractProviderContent(providerResponse, "openai");
+      if (allowTool) {
+        const call = useTextTool ? parseTextImageToolCall(content) : readImageToolCall(
+          providerResponse.payload, target.mode,
+          providerResponse.format === "event-stream" ? providerResponse.rawText : undefined,
+        );
+        if (call) return call;
+      }
       if (!content) {
         lastErrorMessage = buildEmptyProviderResponseMessage(
           providerResponse,
@@ -473,6 +539,32 @@ export async function createChatCompletion(input: {
     }
 
     throw new ProviderError(lastErrorMessage);
+  });
+  if ("content" in completion) return completion;
+
+  // The chat request has released its key reservation so a tool can reuse that key.
+  input.signal?.throwIfAborted();
+  const referenceImages = completion.source === "previous_image"
+    ? [await previousGeneratedImage(input.sessionId, input.ownerId)]
+    : completion.source === "attachments" ? imageAttachments : [];
+  if (completion.source === "attachments" && !referenceImages.length) {
+    throw new ProviderError("请上传要编辑或合成的原图。");
+  }
+
+  const keys = await listChatKeyOptions(input.ownerId);
+  const current = keys.find((option) => option.id === key.id);
+  const target = current && automaticImageTarget(keys, current, input.model, referenceImages.length);
+  if (!target) {
+    throw new ProviderError("当前没有可用的图像模型。请在 Key 管理中启用兼容的模型。");
+  }
+  return createChatCompletion({
+    ownerId: input.ownerId,
+    keyId: target.key.id,
+    model: target.model,
+    messages: [{ role: "user", content: completion.prompt }],
+    attachments: referenceImages,
+    imageTool: target.imageTool,
+    signal: input.signal,
   });
 }
 

@@ -75,9 +75,18 @@ export async function POST(request: Request) {
   let messages: ChatMessageInput[] = [];
   let files: File[] = [];
   let retryIndex: number | undefined;
+  let imageTool = false;
+  let autoImage = false;
 
   if (contentType.includes("multipart/form-data")) {
-    const formData = await request.formData();
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      return NextResponse.json({ message: "无法读取消息或附件。" }, { status: 400 });
+    }
+    imageTool = formData.get("imageTool") === "true";
+    autoImage = formData.get("autoImage") === "true";
     const rawMessages = formData.get("messages");
     const rawKeyId = formData.get("keyId");
     const rawModel = formData.get("model");
@@ -108,6 +117,8 @@ export async function POST(request: Request) {
           model?: unknown;
           messages?: unknown;
           sessionId?: unknown;
+          imageTool?: unknown;
+          autoImage?: unknown;
         }
       | null;
 
@@ -115,9 +126,11 @@ export async function POST(request: Request) {
     model = body && typeof body.model === "string" ? body.model : null;
     sessionId = body && typeof body.sessionId === "string" ? body.sessionId : null;
     messages = filterMessages(body?.messages);
+    imageTool = body?.imageTool === true;
+    autoImage = body?.autoImage === true;
   }
 
-  if (!keyId || !model || messages.length === 0) {
+  if (!keyId || !model || messages.at(-1)?.role !== "user") {
     return NextResponse.json({ message: "参数不完整。" }, { status: 400 });
   }
 
@@ -140,9 +153,13 @@ export async function POST(request: Request) {
       model,
       messages,
       attachments,
+      imageTool,
+      autoImage,
+      sessionId,
       signal: request.signal,
     });
 
+    request.signal.throwIfAborted();
     if (sessionId) {
       await appendChatMessage(sessionId, session.user.id, { role: "assistant", content: result.content });
     }

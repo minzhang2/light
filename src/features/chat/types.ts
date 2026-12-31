@@ -23,6 +23,7 @@ export type ChatKeyOption = {
   imageModels: string[];
   editModels: string[];
   defaultModel: string;
+  supportsImageTool?: boolean;
 };
 
 export type ChatCompletionResult = {

@@ -26,6 +26,7 @@ export async function sendChatMessage(data: {
   sessionId: string | null;
   files?: File[];
   retryIndex?: number;
+  autoImage?: boolean;
   signal?: AbortSignal;
 }) {
   const formData = new FormData();
@@ -36,6 +37,8 @@ export async function sendChatMessage(data: {
   if (data.sessionId) {
     formData.set("sessionId", data.sessionId);
   }
+
+  if (data.autoImage) formData.set("autoImage", "true");
 
   if (data.retryIndex !== undefined) {
     formData.set("retryIndex", String(data.retryIndex));

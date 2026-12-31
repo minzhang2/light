@@ -3,7 +3,8 @@
 import { createRef, useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useSearchParams } from "next/navigation";
 import type { ChatKeyOption, ChatSessionDetail } from "@/features/chat/types";
-import type { ChatMessage } from "./types";
+import type { ChatMessage, QueuedChatTurn } from "./types";
+import { prepareChatTurn, sendQueuedTurn } from "./handlers";
 import { getInitialKeyId, getInitialModel, makeMessageId } from "./utils";
 
 export type ChatState = {
@@ -13,10 +14,11 @@ export type ChatState = {
   selectedKeyId: string | null;
   selectedModel: string;
   input: string;
-  manualModel?: boolean;
+  textOnly?: boolean;
   sendingImage?: boolean;
   pendingFiles: File[];
   request: AbortController | null;
+  queue: QueuedChatTurn[];
   isDeletingMessage: boolean;
   scrollPosition: RefObject<number | null>;
 };
@@ -32,6 +34,7 @@ function createState(keys: ChatKeyOption[], localId: string, detail?: ChatSessio
     input: "",
     pendingFiles: [],
     request: null,
+    queue: [],
     isDeletingMessage: false,
     scrollPosition: createRef<number>(),
   };
@@ -50,7 +53,7 @@ function activate(session: ChatState, sessions: ChatState[]) {
   let remaining = maxRecentSessions - 1;
   return [session, ...sessions.filter((item) => {
     if (item.localId === session.localId) return false;
-    if (item.request || item.isDeletingMessage || item.input || item.pendingFiles.length) return true;
+    if (item.request || item.queue.length || item.isDeletingMessage || item.input || item.pendingFiles.length) return true;
     return remaining-- > 0;
   })];
 }
@@ -81,7 +84,7 @@ export function useChatSessions(
   const refreshHistory = useCallback(() => setHistoryRefreshKey((value) => value + 1), []);
 
   const select = useCallback((id: string | null) => {
-    const cached = sessions.find((item) => item.sessionId === id && (id !== null || !item.request));
+    const cached = sessions.find((item) => item.sessionId === id && (id !== null || (!item.request && !item.queue.length)));
     const localId = cached?.localId ?? id ?? makeMessageId();
     activeKeyRef.current = localId;
     setActiveKey(localId);
@@ -123,18 +126,86 @@ export function useChatSessions(
     return () => controller.abort();
   }, [active, activeKey, keys, loadFailed]);
 
-  // Each async callback retains the local ID of the conversation that started it.
-  const update = useCallback((patch: Partial<Omit<ChatState, "localId">>) => {
+  const runningTurns = useRef(new Map<string, AbortController>());
+  type SessionPatch = Partial<Omit<ChatState, "localId">>;
+  const updateSession = useCallback((localId: string, patch: SessionPatch | ((item: ChatState) => SessionPatch)) => {
     setSessions((current) => current.map((item) =>
-      item.localId === activeKey ? { ...item, ...patch } : item,
+      item.localId === localId ? { ...item, ...(typeof patch === "function" ? patch(item) : patch) } : item,
+    ));
+  }, []);
+
+  const update = useCallback((patch: Partial<Omit<ChatState, "localId">>) => {
+    updateSession(activeKey, patch);
+  }, [activeKey, updateSession]);
+
+  const enqueue = useCallback((turn: QueuedChatTurn) => {
+    setSessions((current) => current.map((item) => {
+      if (item.localId !== activeKey || item.isDeletingMessage) return item;
+      return {
+        ...item,
+        queue: [...item.queue, turn],
+        ...(turn.retryMessageId ? {} : { input: "", pendingFiles: [], textOnly: false }),
+      };
+    }));
+  }, [activeKey]);
+
+  const removeQueuedTurn = useCallback((turnId: string) => {
+    setSessions((current) => current.map((item) =>
+      item.localId === activeKey ? { ...item, queue: item.queue.filter((turn) => turn.id !== turnId) } : item,
     ));
   }, [activeKey]);
 
-  function onCreated(id: string) {
-    update({ sessionId: id });
-    if (activeKeyRef.current === activeKey) updateUrl(id);
-    refreshHistory();
-  }
+  useEffect(() => {
+    async function run(session: ChatState, turn: QueuedChatTurn) {
+      const { localId } = session;
+      const prepared = prepareChatTurn(turn, session.messages);
+      const remainingQueue = (item: ChatState) => item.queue.filter(({ id }) => id !== turn.id);
+      if (!prepared) {
+        updateSession(localId, (item) => ({ queue: remainingQueue(item) }));
+        return;
+      }
+
+      const controller = new AbortController();
+      runningTurns.current.set(localId, controller);
+      updateSession(localId, (item) => ({
+        queue: remainingQueue(item),
+        messages: prepared.messages,
+        request: controller,
+        sendingImage: turn.sendingImage,
+      }));
+
+      let messages = prepared.messages;
+      try {
+        const reply = await sendQueuedTurn({
+          turn, prepared, sessionId: session.sessionId, signal: controller.signal,
+          onCreated(id) {
+            updateSession(localId, { sessionId: id });
+            if (activeKeyRef.current === localId) updateUrl(id);
+            refreshHistory();
+          },
+        });
+        if (!controller.signal.aborted) messages = [...messages, reply];
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          const content = error instanceof TypeError
+            ? "网络连接失败，请检查网络后重试。"
+            : (error instanceof Error && error.message.trim()) || "聊天请求失败。";
+          messages = [...messages, { id: makeMessageId(), role: "error", content }];
+        }
+      } finally {
+        runningTurns.current.delete(localId);
+        updateSession(localId, { messages, request: null, sendingImage: false });
+        refreshHistory();
+      }
+    }
+
+    for (const session of sessions) {
+      const [turn] = session.queue;
+      if (turn && !session.request && !session.isDeletingMessage && !runningTurns.current.has(session.localId)) {
+        void run(session, turn);
+      }
+    }
+  }, [sessions, updateSession, refreshHistory]);
 
   function navigate(id: string | null) {
     if (id && id === activeSessionId && !loadFailed) return;
@@ -144,7 +215,7 @@ export function useChatSessions(
 
   function onDeleted(id: string) {
     const removed = sessions.find((item) => item.sessionId === id);
-    removed?.request?.abort();
+    if (removed) runningTurns.current.get(removed.localId)?.abort();
     setSessions((current) => current.filter((item) => item.sessionId !== id));
     if (activeKeyRef.current === (removed?.localId ?? id)) navigate(null);
     refreshHistory();
@@ -152,6 +223,6 @@ export function useChatSessions(
 
   return {
     active, activeSessionId, historyRefreshKey, loadFailed,
-    update, navigate, onCreated, onDeleted, refreshHistory,
+    update, enqueue, removeQueuedTurn, navigate, onDeleted, refreshHistory,
   };
 }

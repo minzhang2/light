@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { composerModels } from "../key-providers/models";
-import { automaticImageTarget, imageIntent } from "./image-routing";
+import { automaticImageTarget } from "./image-routing";
 import { imageErrorMessage, imagePrefix, imageSizeForPrompt, imageSource, validateImageInput } from "./image-message";
+import { readImageToolCall, parseTextImageToolCall } from "./service/image-tool";
 import { normalizeChatMessages } from "./service/utils";
 import { parseProviderInput } from "../key-providers/input";
 
@@ -28,21 +29,61 @@ test("automatic routing prefers the current provider and uses only compatible im
   const editing = { ...basic, id: "edit", imageModels: ["patch"], editModels: ["patch"] };
   const art = { ...basic, id: "art", imageModels: ["draw"] };
   const keys = [basic, editing, art];
-  for (const prompt of ["画一只猫", "请给我生成一张赛博朋克风格的图片", "帮我画个头像", "生成一张海报", "Please draw a sunset", "Generate an image of a dog"]) {
-    assert.equal(automaticImageTarget(keys, basic, prompt, false)?.key.id, "art", prompt);
-  }
-  for (const prompt of ["生成图片的接口怎么用", "生成一张数据表", "画家的代表作是什么", "帮我写个生图提示词", "这张图是什么", "How do I generate an image?"]) {
-    assert.equal(imageIntent(prompt, true), false, prompt);
-  }
-  assert.equal(automaticImageTarget(keys, editing, "把这张照片改成水彩风", true)?.model, "patch");
-  assert.equal(automaticImageTarget(keys, art, "把这张照片改成水彩风", true)?.model, "draw");
-  assert.equal(automaticImageTarget([editing], editing, "画张图", false), null);
+  assert.equal(automaticImageTarget(keys, basic, "talk", 0)?.key.id, "art");
+  assert.equal(automaticImageTarget(keys, editing, "talk", 1)?.model, "patch");
+  assert.equal(automaticImageTarget(keys, art, "talk", 1)?.model, "draw");
+  assert.equal(automaticImageTarget([editing], editing, "talk", 0), null);
+});
+
+test("image routing skips incompatible dedicated models and supports Responses tools", () => {
+  const current = {
+    id: "responses", name: "Demo", models: ["talk", "vision"], defaultModel: "talk",
+    visionModels: ["vision"], imageModels: [], editModels: [], supportsImageTool: true,
+  };
+  const dedicated = { ...current, id: "images", imageModels: ["dall-e-3", "gpt-image-1"] };
+  assert.equal(automaticImageTarget([current, dedicated], current, "vision", 2)?.model, "gpt-image-1");
+  assert.deepEqual(automaticImageTarget([current], current, "vision", 0),
+    { key: current, model: "vision", imageTool: true });
+});
+
+test("native image calls require the known tool and valid arguments", () => {
+  const input = { prompt: "Make the background transparent", source: "previous_image" };
+  const fn = { name: "create_image", arguments: JSON.stringify(input) };
+  const responses = { status: "completed", output: [{ type: "function_call", ...fn }] };
+  const anthropic = { content: [{ type: "tool_use", name: fn.name, input }] };
+  const openai = { choices: [{ message: { tool_calls: [{ type: "function", function: fn }] } }] };
+  assert.deepEqual(readImageToolCall(responses, "responses"), input);
+  assert.deepEqual(readImageToolCall(anthropic, "anthropic"), input);
+  assert.deepEqual(readImageToolCall(openai, "chat_completions"), input);
+  assert.equal(readImageToolCall({ ...responses, status: "incomplete" }, "responses"), null);
+  assert.equal(readImageToolCall({ output: [{ type: "function_call", ...fn, name: "unrelated_tool" }] }, "responses"), null);
+  assert.equal(readImageToolCall({ output: [{ type: "function_call", ...fn, arguments: '{"prompt":"x","source":"remote_url"}' }] }, "responses"), null);
+  assert.equal(readImageToolCall({ output_text: 'Examples: {"tool":"create_image"}' }, "responses"), null);
+
+  const eventStream = (events: unknown[]) => events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+  assert.deepEqual(readImageToolCall(null, "responses", eventStream([{
+    type: "response.completed", response: responses,
+  }])), input);
+  assert.deepEqual(readImageToolCall(null, "anthropic", eventStream([
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", name: fn.name, input: {} } },
+    { type: "content_block_delta", index: 0, delta: { partial_json: fn.arguments } },
+    { type: "content_block_stop", index: 0 },
+  ])), input);
+  assert.deepEqual(readImageToolCall(null, "chat_completions", eventStream([
+    { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: fn.name, arguments: fn.arguments.slice(0, 7) } }] } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: fn.arguments.slice(7) } }] } }] },
+    { choices: [{ finish_reason: "tool_calls" }] },
+  ])), input);
+
+  assert.deepEqual(parseTextImageToolCall(JSON.stringify({ tool: fn.name, ...input })), input);
+  assert.equal(parseTextImageToolCall("Write JSON for create_image"), null);
 });
 
 test("image attachments, output sources, and text history are isolated", () => {
   assert.ok(validateImageInput("edit", [], true));
   assert.ok(validateImageInput("edit", ["image/svg+xml"], false));
-  assert.ok(validateImageInput("edit", ["image/png", "image/jpeg"], false));
+  assert.equal(validateImageInput("edit", ["image/png", "image/jpeg"], false), null);
+  assert.ok(validateImageInput("edit", Array<string>(17).fill("image/png"), false));
   assert.equal(validateImageInput("edit", ["image/png"], true), null);
   const image = { role: "assistant" as const, content: imagePrefix + "data:image/png;base64,AAAA" };
   const message = { role: "user" as const, content: "hello" };

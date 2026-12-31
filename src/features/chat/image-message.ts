@@ -1,6 +1,8 @@
 import type { ChatHistoryMessage } from "./types";
 
+export const imageHistoryMarker = "[上一轮已生成图片]";
 export const imagePrefix = "[生成图片]\n";
+export const maxImageAttachments = 16;
 export const imageTypes = ["image/png", "image/jpeg", "image/webp"];
 
 export type ImageSize = "1024x1024" | "1024x1536" | "1536x1024";
@@ -45,8 +47,7 @@ export function imageSource(message: Pick<ChatHistoryMessage, "role" | "content"
 export function validateImageInput(prompt: string, types: string[], editOnly: boolean) {
   if (!prompt.trim()) return "请描述要生成或编辑的图片。";
   if (editOnly && !types.length) return "该模型仅支持图片编辑，请上传一张图片。";
-  if (types.length > 1 || types.some((type) => !imageTypes.includes(type))) {
-    return "图片编辑仅支持一张 PNG、JPEG 或 WebP 图片。";
-  }
+  if (types.length > maxImageAttachments) return `最多支持 ${maxImageAttachments} 张原图。`;
+  if (types.some((type) => !imageTypes.includes(type))) return "仅支持 PNG、JPEG 或 WebP 图片。";
   return null;
 }

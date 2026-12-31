@@ -6,7 +6,7 @@ import type { ProviderCopySource, ProviderInput, ProviderList, ProviderSummary }
 import type { OrderChange, ProviderOrder } from "@/features/key-providers/provider-order";
 
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly upstreamStatus?: number) {
     super(message);
   }
 }
@@ -17,9 +17,12 @@ export async function providerRequest<T>(path = "", init?: RequestInit) {
     headers: init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : undefined),
   });
   const result = await response.json().catch(() => null) as
-    { success?: boolean; data?: T; message?: string } | null;
+    | { success: true; data?: T; message?: string }
+    | { success?: false; data?: { upstreamStatus?: number }; message?: string }
+    | null;
   if (!response.ok || !result?.success || result.data === undefined) {
-    throw new RequestError(result?.message ?? "供应商操作失败，请稍后重试。", response.status);
+    const upstreamStatus = result?.success === false ? result.data?.upstreamStatus : undefined;
+    throw new RequestError(result?.message ?? "供应商操作失败，请稍后重试。", response.status, upstreamStatus);
   }
   return result.data;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUpIcon,
   CircleAlertIcon,
@@ -24,8 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
-import { imageSizeForPrompt, imageSource, imageTypes, validateImageInput } from "@/features/chat/image-message";
-import { automaticImageTarget } from "@/features/chat/image-routing";
+import { imageSource, imageTypes, validateImageInput } from "@/features/chat/image-message";
 import type { ChatKeyOption } from "@/features/chat/types";
 import type { ChatState } from "./chat-playground/use-chat-sessions";
 import { cn } from "@/lib/utils";
@@ -38,13 +37,11 @@ import {
 } from "./chat-playground/message-components";
 import { EmptyKeysState } from "./chat-playground/empty-state";
 import { ChatModelMenu } from "./chat-playground/chat-model-menu";
-import type { ChatMessage } from "./chat-playground/types";
+import { QueuedMessages } from "./chat-playground/queued-messages";
+import type { QueuedChatTurn } from "./chat-playground/types";
 import { STORAGE_KEY_ID, STORAGE_MODEL } from "./chat-playground/types";
 import {
-  getMessagesForRequest,
   withoutMessage,
-  formatAttachmentNames,
-  buildUserMessagePreview,
   getRetryableUserMessageIds,
   makeMessageId,
   findKey,
@@ -55,18 +52,18 @@ export function ChatPlayground({
   keys,
   session,
   update,
-  onSessionCreated,
-  onSessionUpdated,
+  enqueue,
+  removeQueuedTurn,
 }: {
   keys: ChatKeyOption[];
   session: ChatState;
   update: (patch: Partial<Omit<ChatState, "localId">>) => void;
-  onSessionCreated: (sessionId: string) => void;
-  onSessionUpdated: () => void;
+  enqueue: (turn: QueuedChatTurn) => void;
+  removeQueuedTurn: (id: string) => void;
 }) {
   const {
     sessionId, selectedKeyId, selectedModel, input, pendingFiles,
-    messages, request, isDeletingMessage, scrollPosition,
+    messages, request, queue, isDeletingMessage, scrollPosition,
   } = session;
   const isSending = Boolean(request);
   const [deleteTargetMessageId, setDeleteTargetMessageId] = useState<string | null>(null);
@@ -77,11 +74,7 @@ export function ChatPlayground({
   const selectedKey = findKey(keys, selectedKeyId);
   const imageMode = selectedKey?.imageModels.includes(selectedModel);
   const editOnly = selectedKey?.editModels.includes(selectedModel) ?? false;
-  const hasImage = pendingFiles.length === 1 && imageTypes.includes(pendingFiles[0].type);
-  const autoImage = useMemo(() => {
-    if (!selectedKey || imageMode || session.manualModel || (pendingFiles.length && !hasImage)) return null;
-    return automaticImageTarget(keys, selectedKey, input, hasImage);
-  }, [keys, selectedKey, input, hasImage, pendingFiles.length, imageMode, session.manualModel]);
+  const canSubmit = !isDeletingMessage && (Boolean(input.trim()) || pendingFiles.length > 0);
   const retryableMessageIds = getRetryableUserMessageIds(messages);
   const deleteTargetMessage = deleteTargetMessageId
     ? messages.find((message) => message.id === deleteTargetMessageId) ?? null
@@ -104,7 +97,7 @@ export function ChatPlayground({
   }, [scrollPosition]);
 
   function selectModel(key: ChatKeyOption, model: string) {
-    update({ selectedKeyId: key.id, selectedModel: model, manualModel: true });
+    update({ selectedKeyId: key.id, selectedModel: model, textOnly: false });
     try {
       localStorage.setItem(STORAGE_KEY_ID, key.id);
       localStorage.setItem(STORAGE_MODEL, model);
@@ -113,122 +106,44 @@ export function ChatPlayground({
     }
   }
 
-  async function submitMessage(retryIndex?: number) {
-    if (isSending || isDeletingMessage) {
+  function submitMessage(retryIndex?: number) {
+    if (isDeletingMessage || (retryIndex !== undefined && (isSending || queue.length))) return;
+    if (!selectedKey || !selectedModel) {
+      toast({ tone: "error", message: "请先选择可用的供应商和模型。" });
       return;
     }
 
-    if (!selectedKey) {
-      toast({ tone: "error", message: "请先在 Key 管理中添加并启用供应商。" });
-      return;
-    }
-
-    if (!selectedModel) {
-      toast({ tone: "error", message: "请先选择模型。" });
-      return;
-    }
-
-    const retry = retryIndex === undefined ? null : messages[retryIndex];
-    if (retryIndex !== undefined && retry?.role !== "user") {
-      return;
-    }
-
+    const retry = retryIndex === undefined ? undefined : messages[retryIndex];
+    if (retryIndex !== undefined && retry?.role !== "user") return;
     const content = retry?.content ?? input.trim();
-    const filesToSend = retry ? [] : pendingFiles;
-    const automatic = retry
-      ? !session.manualModel && !imageMode && !retry.content.includes("[本次临时附件]")
-        ? automaticImageTarget(keys, selectedKey, content, false)
-        : null
-      : autoImage;
-    const targetKey = automatic?.key ?? selectedKey;
-    const targetModel = automatic?.model ?? selectedModel;
-    const sendingImage = targetKey.imageModels.includes(targetModel);
-    if (sendingImage) {
+    const files = retry ? [] : pendingFiles;
+    if (!content && !files.length) return;
+
+    if (imageMode) {
       const issue = retry?.content.includes("[本次临时附件]")
-        ? "原图是临时附件，请重新上传并发送编辑要求。"
-        : validateImageInput(content, filesToSend.map((file) => file.type), targetKey.editModels.includes(targetModel));
+        ? "原图是临时附件，请重新上传并发送图片要求。"
+        : validateImageInput(content, files.map((file) => file.type), editOnly);
       if (issue) {
         toast({ tone: "error", message: issue });
         return;
       }
     }
-    if (!content && filesToSend.length === 0) {
-      return;
-    }
 
-    const history = retryIndex === undefined ? messages : withoutMessage(messages, retryIndex);
-    const nextUserMessage: ChatMessage = retry ?? {
+    enqueue({
       id: makeMessageId(),
-      role: "user",
-      content: buildUserMessagePreview(content, filesToSend),
-    };
-    const requestMessages = [
-      ...(sendingImage ? [] : getMessagesForRequest(history)),
-      { role: "user" as const, content },
-    ];
-
-    const nextMessages = [...history, nextUserMessage];
-    const controller = new AbortController();
-    update({
-      messages: nextMessages,
-      request: controller,
-      sendingImage,
-      ...(retry ? {} : { input: "", pendingFiles: [], manualModel: false }),
+      content,
+      files,
+      keyId: selectedKey.id,
+      model: selectedModel,
+      sendingImage: Boolean(imageMode),
+      autoImage: !imageMode && !session.textOnly,
+      retryMessageId: retry?.id,
     });
     if (!retry && fileInputRef.current) fileInputRef.current.value = "";
-
-    try {
-      let activeSessionId = sessionId;
-      if (!activeSessionId) {
-        activeSessionId = await api.createSession({
-          title: (content || formatAttachmentNames(filesToSend)).slice(0, 60).trim() || "新会话",
-          keyId: targetKey.id,
-          model: targetModel,
-        });
-        if (controller.signal.aborted) return;
-        if (!activeSessionId) throw new Error("创建会话失败，请重试。");
-        onSessionCreated(activeSessionId);
-      }
-
-      const result = await api.sendChatMessage({
-        keyId: targetKey.id,
-        model: targetModel,
-        messages: requestMessages,
-        sessionId: activeSessionId,
-        files: filesToSend,
-        retryIndex,
-        signal: controller.signal,
-      });
-
-      if (controller.signal.aborted) {
-        return;
-      }
-
-      const reply: ChatMessage = {
-        id: makeMessageId(),
-        role: "assistant",
-        content: result.content,
-        keyName: result.keyName,
-        model: result.model,
-      };
-      update({ messages: [...nextMessages, reply], request: null, sendingImage: false });
-      onSessionUpdated();
-    } catch (error) {
-      if (controller.signal.aborted) {
-        return;
-      }
-
-      const message = error instanceof TypeError
-        ? "网络连接失败，请检查网络后重试。"
-        : (error instanceof Error && error.message.trim()) || "聊天请求失败。";
-      const failure: ChatMessage = { id: makeMessageId(), role: "error", content: message };
-      update({ messages: [...nextMessages, failure], request: null, sendingImage: false });
-      onSessionUpdated();
-    }
   }
 
   async function handleDeleteMessage(messageId: string) {
-    if (isSending || isDeletingMessage) {
+    if (isSending || queue.length || isDeletingMessage) {
       return;
     }
 
@@ -255,12 +170,6 @@ export function ChatPlayground({
     } finally {
       update({ isDeletingMessage: false });
     }
-  }
-
-  function handleCancelSend() {
-    request?.abort();
-    update({ request: null });
-    onSessionUpdated();
   }
 
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -341,14 +250,14 @@ export function ChatPlayground({
                   <MessageActions align={message.role === "user" ? "end" : "start"}>
                     {retryableMessageIds.includes(message.id) ? (
                       <MessageActionButton
-                        onClick={() => void submitMessage(index)}
+                        onClick={() => submitMessage(index)}
                         label="重发"
-                        disabled={isSending || isDeletingMessage}
+                        disabled={isSending || queue.length > 0 || isDeletingMessage}
                         icon={<RefreshCwIcon className="h-[14px] w-[14px]" />}
                       />
                     ) : null}
                     {!imageSource(message) && <CopyButton text={message.content} />}
-                    {!isSending ? (
+                    {!isSending && !queue.length ? (
                       <MessageActionButton
                         onClick={() => setDeleteTargetMessageId(message.id)}
                         label="删除"
@@ -366,8 +275,8 @@ export function ChatPlayground({
           {isSending ? (
             <div className="flex justify-start">
               <div className="flex max-w-[80%] flex-col gap-1.5">
-                <div className="rounded-[1.75rem] rounded-tl-md border border-border/70 bg-muted/40 px-5 py-3 text-sm leading-7 text-muted-foreground">
-                  {session.sendingImage ? "正在处理图片…" : "正在生成回复..."}
+                <div role="status" className="rounded-[1.75rem] rounded-tl-md border border-border/70 bg-muted/40 px-5 py-3 text-sm leading-7 text-muted-foreground">
+                  {session.sendingImage ? "正在处理图片…" : "正在生成回复…"}
                 </div>
               </div>
             </div>
@@ -377,6 +286,7 @@ export function ChatPlayground({
 
       <div className="shrink-0 px-3 pb-4 pt-3 md:px-8 md:pb-8 md:pt-4">
         <div className="mx-auto max-w-5xl">
+          <QueuedMessages queue={queue} onRemove={removeQueuedTurn} />
           <div className="rounded-2xl border border-border/60 bg-background shadow-sm transition-colors focus-within:border-ring/60 focus-within:ring-3 focus-within:ring-ring/15">
             {pendingFiles.length > 0 ? (
               <div className="flex flex-wrap gap-2 px-4 pt-4">
@@ -384,7 +294,7 @@ export function ChatPlayground({
                   <FileChip
                     key={`${file.name}-${file.size}-${file.lastModified}`}
                     file={file}
-                    disabled={isSending}
+                    disabled={isDeletingMessage}
                     onRemove={() => {
                       update({ pendingFiles: pendingFiles.filter((item) => item !== file) });
                     }}
@@ -399,31 +309,34 @@ export function ChatPlayground({
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  if (!isSending) {
-                    void submitMessage();
-                  }
+                  if (canSubmit) submitMessage();
                 }
               }}
               placeholder={imageMode
-                ? (editOnly || pendingFiles.length ? "上传一张图片并描述要修改的内容" : "描述要生成的图片，或上传一张图片进行编辑")
+                ? (editOnly || pendingFiles.length ? "上传图片并描述要编辑或合成的内容" : "描述要生成的图片，或上传原图进行编辑")
                 : "输入消息，Enter 发送，Shift + Enter 换行"}
               className="min-h-16 resize-none border-0 bg-transparent px-5 pt-4 pb-2 text-base shadow-none focus-visible:border-transparent focus-visible:ring-0 md:text-sm dark:bg-transparent"
             />
-            {autoImage && (
-              <div className="flex items-center gap-1 px-4 pb-1 text-xs text-indigo-600 dark:text-indigo-300" role="status">
-                <ImageIcon className="size-3.5 shrink-0" />
-                <span className="min-w-0 break-all">自动{hasImage ? "编辑" : "生图"} · {autoImage.key.name} · {autoImage.model}{imageSizeForPrompt(input) ? " · " + imageSizeForPrompt(input) : ""}</span>
-                <Button variant="ghost" size="sm" className="h-6 shrink-0 px-1.5 text-xs" onClick={() => update({ manualModel: true })}>
-                  改用对话
+            {!imageMode && (
+              <div className="flex px-4 pb-1">
+                <Button
+                  type="button"
+                  variant={session.textOnly ? "secondary" : "ghost"}
+                  size="xs"
+                  aria-label="自动使用图片工具"
+                  aria-pressed={!session.textOnly}
+                  onClick={() => update({ textOnly: !session.textOnly })}
+                >
+                  <ImageIcon aria-hidden />
+                  {session.textOnly ? "本条仅用对话" : "自动使用图片工具"}
                 </Button>
               </div>
             )}
-            {(imageMode || autoImage) && <p className="px-5 pb-1 text-xs text-muted-foreground">仅使用本次描述和图片，发送可能产生费用。</p>}
             <div className="flex items-center gap-0.5 overflow-hidden px-2 pb-2 sm:gap-1.5 sm:px-4">
               <Input
                 ref={fileInputRef}
                 type="file"
-                multiple={!imageMode}
+                multiple
                 accept={imageMode ? imageTypes.join(",") : undefined}
                 className="hidden"
                 onChange={handleFileChange}
@@ -434,32 +347,33 @@ export function ChatPlayground({
                 size="icon"
                 className="size-8 rounded-full text-muted-foreground hover:text-foreground"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={isSending}
                 aria-label={imageMode ? "上传编辑原图" : "上传图片或文件"}
               >
                 <PaperclipIcon className="size-4" />
               </Button>
               <ChatModelMenu keys={keys} selectedKey={selectedKey} selectedModel={selectedModel}
-                disabled={isSending} onSelect={selectModel} />
-              <div className="ml-auto flex shrink-0 items-center">
+                disabled={isDeletingMessage} onSelect={selectModel} />
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {isSending && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="size-10 rounded-full"
+                    aria-label="停止当前回复"
+                    onClick={() => request?.abort()}
+                  >
+                    <SquareIcon className="size-4 fill-current" />
+                  </Button>
+                )}
                 <Button
                   type="button"
-                  onClick={isSending ? handleCancelSend : () => void submitMessage()}
-                  disabled={isDeletingMessage || (!isSending && !input.trim() && pendingFiles.length === 0)}
-                  aria-busy={isSending}
-                  className={cn(
-                    "size-10 rounded-full text-white shadow-none focus-visible:ring-neutral-200 disabled:text-white disabled:opacity-100",
-                    isSending
-                      ? "bg-primary focus-visible:border-primary disabled:bg-primary"
-                      : "bg-primary focus-visible:border-primary disabled:bg-neutral-300",
-                  )}
-                  aria-label={isSending ? "取消发送" : "发送消息"}
+                  onClick={() => submitMessage()}
+                  disabled={!canSubmit}
+                  className="size-10 rounded-full text-primary-foreground shadow-none disabled:bg-neutral-300 disabled:text-white disabled:opacity-100"
+                  aria-label={isSending || queue.length ? "发送并排队" : "发送消息"}
                 >
-                  {isSending ? (
-                    <SquareIcon className="size-5 fill-current stroke-current" />
-                  ) : (
-                    <ArrowUpIcon className="size-5 stroke-[2.5]" />
-                  )}
+                  <ArrowUpIcon className="size-5 stroke-[2.5]" />
                 </Button>
               </div>
             </div>

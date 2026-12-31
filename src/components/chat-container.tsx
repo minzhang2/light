@@ -21,7 +21,7 @@ export function ChatContainer({
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const {
     active, activeSessionId, historyRefreshKey, loadFailed,
-    update, navigate, onCreated, onDeleted, refreshHistory,
+    update, enqueue, removeQueuedTurn, navigate, onDeleted,
   } = useChatSessions(keys, initialSession, initialSessionId);
 
   function handleSessionChange(id: string | null) {
@@ -92,8 +92,8 @@ export function ChatContainer({
             keys={keys}
             session={active}
             update={update}
-            onSessionCreated={onCreated}
-            onSessionUpdated={refreshHistory}
+            enqueue={enqueue}
+            removeQueuedTurn={removeQueuedTurn}
           />
         ) : (
           <div role="status" className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">

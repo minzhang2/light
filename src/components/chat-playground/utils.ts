@@ -1,12 +1,14 @@
-import { imageSource } from "@/features/chat/image-message";
+import { imageHistoryMarker, imageSource } from "@/features/chat/image-message";
 import type { ChatHistoryMessage, ChatKeyOption, ChatMessageInput, ChatSessionDetail } from "@/features/chat/types";
 import type { ChatMessage } from "./types";
 
 export function getMessagesForRequest(messages: ChatHistoryMessage[]): ChatMessageInput[] {
   return messages
     .filter((message) => message.role !== "error")
-    .filter((message) => !imageSource(message))
-    .map(({ role, content }) => ({ role, content }));
+    .map((message) => ({
+      role: message.role,
+      content: imageSource(message) ? imageHistoryMarker : message.content,
+    }));
 }
 
 export function withoutMessage(messages: ChatMessage[], index: number) {

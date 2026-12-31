@@ -173,7 +173,7 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
           try {
             catalogue = await detect(catalogueProtocol);
           } catch (error) {
-            if (!(error instanceof RequestError) || error.status !== 502) throw error;
+            if (!(error instanceof RequestError) || (error.status !== 502 && error.upstreamStatus === undefined)) throw error;
             // An Anthropic endpoint may require x-api-key even to enumerate models.
             catalogueProtocol = "anthropic";
             catalogue = await detect(catalogueProtocol);

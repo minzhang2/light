@@ -1,7 +1,6 @@
 import "server-only";
 
 import { imageTargets } from "@/features/chat/service/image-request";
-import { imageErrorMessage } from "@/features/chat/image-message";
 import { requestChatProvider } from "@/features/chat/service/provider-request";
 import { joinBaseUrl } from "@/features/chat/service/utils";
 import { buildOpenAiRequestBody, buildRelativePaths, resolveOpenAiRequestTargets } from "@/lib/openai-compatible";
@@ -11,6 +10,7 @@ import { ProviderError } from "./input";
 import { readBalance } from "./balance";
 import { discoverModels } from "./model-discovery";
 import { readProviderKeys } from "./service";
+import { upstreamCheckError } from "./upstream-error";
 import type { CheckRequest, ModelTest, ProviderProtocol } from "./types";
 
 async function resolveSecret(ownerId: string, input: CheckRequest) {
@@ -48,7 +48,7 @@ async function requestTargets(input: ModelRequest): Promise<Target[]> {
     const edit = input.action === "edit";
     const prompt = edit ? "Change this image to a solid blue square." : "A simple solid blue square.";
     const image = edit ? new Blob([Buffer.from(samplePng, "base64")], { type: "image/png" }) : undefined;
-    return imageTargets(baseUrl, input.model, prompt, image);
+    return imageTargets(baseUrl, input.model, prompt, image ? [image] : []);
   }
   const vision = input.action === "vision";
   const prompt = vision ? "Name the color in this picture in one word." : "Reply with OK.";
@@ -76,19 +76,6 @@ async function requestTargets(input: ModelRequest): Promise<Target[]> {
     }));
 }
 
-function statusMessage(status: number) {
-  const messages: Record<number, string> = {
-    400: "请检查模型名称和接口协议",
-    401: "密钥验证失败",
-    402: "账户余额不足",
-    403: "当前密钥无权访问",
-    404: "未找到接口或模型",
-    405: "接口不支持该请求方式",
-    429: "请求过于频繁或额度已用尽",
-  };
-  return (messages[status] ?? "供应商请求失败") + "（HTTP " + status + "）";
-}
-
 async function sendCheck(input: ModelRequest, secret: string, signal: AbortSignal) {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (input.protocol === "anthropic") {
@@ -104,13 +91,8 @@ async function sendCheck(input: ModelRequest, secret: string, signal: AbortSigna
       headers: contentType ? { ...headers, "content-type": contentType } : headers,
       maxBytes: input.action === "image" || input.action === "edit" ? 20 * 1024 * 1024 : undefined,
     });
-    if (!response.ok) {
-      if ([404, 405].includes(response.status) && index + 1 < targets.length) continue;
-      if (input.action === "image" || input.action === "edit") {
-        throw new ProviderError(imageErrorMessage(response.status, (await response.text()).slice(0, 8192)), 502);
-      }
-      throw new ProviderError(statusMessage(response.status), 502);
-    }
+    if ([404, 405].includes(response.status) && index + 1 < targets.length) continue;
+    if (!response.ok) throw await upstreamCheckError(response, secret);
     if (response.headers.get("content-type")?.includes("text/html")) {
       throw new ProviderError("接口返回了网页，请检查 Base URL。", 502);
     }

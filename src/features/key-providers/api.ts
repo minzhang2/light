@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { getSessionOrNull } from "@/lib/auth/require-session";
 import { ProviderError } from "./input";
+import { UpstreamProviderError } from "./upstream-error";
 
 type ProviderUser = { id: string; email?: string | null };
 
@@ -27,6 +28,11 @@ export async function withProviderSession<T>(
     const data = await run(session.user);
     return NextResponse.json({ success: true, data }, { status, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof UpstreamProviderError) {
+      return NextResponse.json({ success: false, message: error.message, data: { upstreamStatus: error.status } }, {
+        status: error.status, headers: { "Cache-Control": "no-store" },
+      });
+    }
     if (error instanceof ProviderError) {
       return NextResponse.json({ success: false, message: error.message }, { status: error.status });
     }
