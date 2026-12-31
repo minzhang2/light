@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BoxIcon, ChevronRightIcon, FileUpIcon, PinIcon, PlusIcon,
   RefreshCwIcon, SearchIcon, DownloadIcon, Trash2Icon,
@@ -33,6 +33,7 @@ export function ProviderManager() {
   const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<ProviderSummary | null>();
   const [pendingRemoval, setPendingRemoval] = useState<ProviderSummary | "all" | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const [closedOpen, setClosedOpen] = useState(false);
   const searching = !!query.trim();
 
@@ -204,7 +205,14 @@ export function ProviderManager() {
       )}
       {pendingRemoval && (
         <AlertDialog open onOpenChange={(open) => { if (!open && !busy) setPendingRemoval(null); }}>
-          <AlertDialogContent>
+          <AlertDialogContent
+            initialFocus={pendingRemoval === "all" ? undefined : deleteButtonRef}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.repeat || event.nativeEvent.isComposing)) {
+                event.preventDefault();
+              }
+            }}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>{pendingRemoval === "all" ? "清空所有供应商？" : "删除供应商？"}</AlertDialogTitle>
               <AlertDialogDescription className="break-words">
@@ -221,7 +229,7 @@ export function ProviderManager() {
             </AlertDialogHeader>
             <AlertDialogFooter>
               <Button variant="outline" disabled={Boolean(busy)} onClick={() => setPendingRemoval(null)}>取消</Button>
-              <Button variant="destructive" disabled={Boolean(busy)} onClick={() => void confirmRemoval()}>
+              <Button ref={deleteButtonRef} variant="destructive" disabled={Boolean(busy)} onClick={() => void confirmRemoval()}>
                 {busy ? "删除中…" : pendingRemoval === "all" ? "确认清空所有" : "删除供应商"}
               </Button>
             </AlertDialogFooter>
