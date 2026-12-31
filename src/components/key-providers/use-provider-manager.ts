@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useToast } from "@/components/ui/toast";
 import type { ProviderCopySource, ProviderInput, ProviderList, ProviderSummary } from "@/features/key-providers/types";
 import type { OrderChange, ProviderOrder } from "@/features/key-providers/provider-order";
+import { balanceText } from "./balance-label";
 
 export class RequestError extends Error {
   constructor(message: string, readonly status: number, readonly upstreamStatus?: number) {
@@ -36,7 +37,8 @@ export function useProviderManager() {
   const [list, setList] = useState<ProviderList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<"save" | "toggle" | "delete" | "order" | null>(null);
+  const [busy, setBusy] = useState<"save" | "toggle" | "delete" | "order" | "balance" | null>(null);
+  const [refreshing, setRefreshing] = useState<string | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoadError(null);
@@ -101,6 +103,24 @@ export function useProviderManager() {
       return true;
     }), [run]);
 
+  const refreshBalance = useCallback((provider: ProviderSummary) =>
+    run("balance", async () => {
+      setRefreshing(provider.id);
+      try {
+        const saved = await providerRequest<ProviderSummary>(`/${provider.id}/balance`, {
+          method: "POST",
+          body: JSON.stringify({ updatedAt: provider.updatedAt }),
+        });
+        setList((current) => current && {
+          ...current,
+          providers: current.providers.map((item) => item.id === saved.id ? { ...saved, usage: item.usage } : item),
+        });
+        if (saved.balance) toast({ tone: "success", message: balanceText(saved.balance) });
+      } finally {
+        setRefreshing(null);
+      }
+    }), [run, toast]);
+
   const remove = useCallback((provider: ProviderSummary) =>
     run("delete", async () => {
       await providerRequest<null>(`/${provider.id}`, {
@@ -143,5 +163,5 @@ export function useProviderManager() {
     return true;
   }), [run]);
 
-  return { list, loading, loadError, busy, reload: load, save, toggle, remove, clearAll, reorder };
+  return { list, loading, loadError, busy, reload: load, save, toggle, remove, clearAll, reorder, refreshBalance, refreshing };
 }

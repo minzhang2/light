@@ -8,6 +8,7 @@ import {
 } from "@/features/key-providers/types";
 import { isConversational, modelKind, refreshSelection } from "@/features/key-providers/models";
 import { batchMessage, testMessage } from "@/features/key-providers/test-messages";
+import { balanceText } from "./balance-label";
 import { messageFor, providerRequest, RequestError } from "./use-provider-manager";
 
 type CheckMode = "balance" | "vision" | "image" | "edit" | "detect" | "protocol" | "single" | "batch";
@@ -18,7 +19,6 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
   const [protocol, setProtocol] = useState<ProviderProtocol>(provider?.protocol ?? detectionOrder[0]);
   const [detectedModels, setDetectedModels] = useState(provider?.detectedModels ?? []);
   const [modelTests, setModelTests] = useState(provider?.modelTests ?? []);
-  const [balance, setBalance] = useState(provider?.balance ?? null);
   const [catalog, setCatalog] = useState<ModelCatalog>(provider?.modelCatalog ?? { entries: [] });
   const [trial, setTrial] = useState("");
   const [progress, setProgress] = useState("");
@@ -28,7 +28,6 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
   const stop = useCallback(() => controller.current?.abort(), []);
   const resetForCopy = useCallback(() => {
     setModelTests([]);
-    setBalance(null);
     setTrial("");
     setFresh([]);
     dismiss("provider-check");
@@ -47,7 +46,6 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
   const reset = useCallback((next?: ProviderProtocol) => {
     if (next) setProtocol(next);
     // Chat Completions and Responses share the same model catalogue.
-    if (!next) setBalance(null);
     if (!next || next === "anthropic" || protocol === "anthropic") {
       setDetectedModels([]);
       setFresh([]);
@@ -68,7 +66,8 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
   }, [toast]);
 
   const run = useCallback(async (
-    mode: CheckMode, connection: ProviderConnection, selected: string[], specificModel?: string,
+    mode: CheckMode, connection: ProviderConnection, selected: string[],
+    { model: specificModel, onBalance }: { model?: string; onBalance?: (balance: Balance) => void } = {},
   ) => {
     if (controller.current) return;
     if (!connection.baseUrl.trim()) return report("请先填写 Base URL。", true);
@@ -113,9 +112,9 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
     try {
       if (mode === "balance") {
         showProgress("正在查询当前密钥余额…");
-        const value = await send<Balance>({ ...connection, action: "balance" });
-        setBalance(value);
-        report("当前余额 " + value.value + "，保存后会显示在列表中。");
+        const balance = await send<Balance>({ ...connection, action: "balance" });
+        onBalance?.(balance);
+        report(balanceText(balance) + "，保存后保留查询结果。");
         return;
       }
       if ((mode === "image" || mode === "edit" || mode === "vision") && specificModel) {
@@ -215,6 +214,6 @@ export function useProviderChecks(provider: ProviderSummary | null, onSelection:
     }
   }, [catalog, detectedModels, onSelection, protocol, report, reset, showProgress, trial]);
 
-  return { protocol, detectedModels, catalog, setCatalog, balance, clear, modelTests, trial, setTrial,
+  return { protocol, detectedModels, catalog, setCatalog, clear, modelTests, trial, setTrial,
     progress, testing, fresh, reset, resetForCopy, report, run, stop };
 }

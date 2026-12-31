@@ -1,49 +1,47 @@
 import "server-only";
 
 import { requestChatProvider } from "@/features/chat/service/provider-request";
-import { ProviderError } from "./input";
+import { balanceProbes, is88Api, parseBalanceResponse } from "./balance-formats";
+import { parseProviderEndpoint, ProviderError } from "./input";
 import type { Balance } from "./types";
 
-function record(value: unknown) {
-  return value && typeof value === "object" ? value as Record<string, unknown> : {};
-}
-
-function money(value: unknown, divisor = 1) {
-  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
-  const amount = Number(value) / divisor;
-  if (!Number.isFinite(amount) || Math.abs(amount) > 1e20) return null;
-  return "$" + amount.toLocaleString("en-US", { maximumFractionDigits: 4 });
-}
-
-export function balanceValue(path: string, payload: unknown) {
-  const result = record(payload);
-  if (result.error || result.success === false) return null;
-  const data = record(result.data);
-  if (path === "/api/usage/token") {
-    if (data.unlimited_quota === true) return "不限额";
-    return money(data.total_available, 500000);
-  }
-  if (path.endsWith("/credit_grants")) return money(result.total_available);
-  if (result.type === "subscription" || result.mode === "subscription") return null;
-  return money(result.remaining ?? data.balance ?? result.balance);
-}
-
 export async function readBalance(baseUrl: string, secret: string, parent: AbortSignal): Promise<Balance> {
+  const base = parseProviderEndpoint(baseUrl);
+  const probes = balanceProbes(base);
   const signal = AbortSignal.any([parent, AbortSignal.timeout(15000)]);
-  for (const path of ["/v1/usage", "/api/usage/token", "/dashboard/billing/credit_grants"]) {
+  let denied = false;
+  let timedOut = false;
+  let received = false;
+  let connectionError: ProviderError | undefined;
+
+  for (const probe of probes) {
+    if (signal.aborted) break;
+    const attempt = AbortSignal.any([signal, AbortSignal.timeout(probes.length <= 2 ? 7500 : 2800)]);
     try {
-      const response = await requestChatProvider(new URL(path, baseUrl), {
-        method: "GET", headers: { authorization: "Bearer " + secret }, signal,
+      const response = await requestChatProvider(probe.url, {
+        method: "GET",
+        headers: { authorization: "Bearer " + secret, accept: "application/json" },
+        maxBytes: 256 * 1024,
+        signal: attempt,
       });
-      if (response.status === 429) throw new ProviderError("查询频繁，请稍后重试。", 429);
+      received = true;
+      if (response.status === 429) throw new ProviderError("余额查询频繁，请稍后重试。", 429);
+      denied ||= response.status === 401 || response.status === 403;
       if (!response.ok || response.headers.get("content-type")?.includes("text/html")) continue;
-      const value = balanceValue(path, await response.json());
-      if (value) return { value, source: "API", at: new Date().toISOString() };
+      const result = parseBalanceResponse(probe, await response.json());
+      if (result && !signal.aborted) return { ...result, source: "API", at: new Date().toISOString() };
     } catch (error) {
-      if (error instanceof ProviderError) throw error;
-      if (signal.aborted) throw new ProviderError("余额查询超时或已取消。", 504);
-      if (!(error instanceof SyntaxError)) throw new ProviderError("无法连接供应商。", 502);
+      timedOut ||= attempt.aborted;
+      if (!attempt.aborted && error instanceof ProviderError) {
+        if (error.status === 429) throw error;
+        connectionError = error;
+      }
     }
   }
-  throw new ProviderError("未获取到余额，请检查密钥或确认供应商是否支持余额查询。", 502);
+  if (signal.aborted) throw new ProviderError("余额查询超时或已取消。", 504);
+  if (!received && timedOut) throw new ProviderError("查询余额超时，请稍后重试。", 504);
+  if (!received && connectionError) throw connectionError;
+  if (denied) throw new ProviderError("余额查询未获授权，请检查密钥及其余额查询权限。", 403);
+  if (is88Api(base.hostname)) throw new ProviderError("未获取到余额，请在 88API 控制台为此密钥开启「允许查询用户额度」。", 502);
+  throw new ProviderError("未获取到余额，请确认供应商支持余额查询。", 502);
 }

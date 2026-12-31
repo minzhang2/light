@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { KeyProvider, Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
+import { readBalance } from "./balance";
 import { moveProvider, orderKey, readOrder, type OrderChange } from "./provider-order";
 import { parseBalance, parseCatalog, parseModelTests, ProviderError } from "./input";
 import type { KeySettings, ProviderCopySource, ProviderInput, ProviderSummary } from "./types";
@@ -23,6 +24,8 @@ export function readProviderModels(value: Prisma.JsonValue): string[] {
 }
 
 function toProviderSummary(provider: KeyProvider): ProviderSummary {
+  const legacyBalance = parseBalance(provider.balance);
+  const keys = readProviderKeys(provider.credentials);
   return {
     id: provider.id,
     name: provider.name,
@@ -31,10 +34,11 @@ function toProviderSummary(provider: KeyProvider): ProviderSummary {
     models: readProviderModels(provider.models),
     detectedModels: readProviderModels(provider.detectedModels),
     modelCatalog: parseCatalog(provider.modelCatalog),
-    balance: parseBalance(provider.balance),
+    balance: parseBalance(keys[0]?.balance) ?? legacyBalance,
     modelTests: parseModelTests(provider.modelTests),
-    keys: readProviderKeys(provider.credentials).map(({ id, secret, note, concurrency, enabled, manualBalance, spendLimit, spendPeriod }) => ({
+    keys: keys.map(({ id, secret, note, concurrency, enabled, manualBalance, spendLimit, spendPeriod, balance }, index) => ({
       id, note, concurrency, enabled, manualBalance, spendLimit, spendPeriod,
+      balance: parseBalance(balance) ?? (index === 0 ? legacyBalance : null),
       masked: secret.length >= 12 ? `${secret.slice(0, 4)}…${secret.slice(-4)}` : "••••••••",
     })),
     enabled: provider.enabled,
@@ -44,9 +48,12 @@ function toProviderSummary(provider: KeyProvider): ProviderSummary {
 
 export function providerData(input: ProviderInput, current?: KeyProvider) {
   const { keys, ...data } = input;
-  const currentKeys = new Map(readProviderKeys(current?.credentials ?? []).map((key) => [key.id, key.secret]));
+  const savedKeys = readProviderKeys(current?.credentials ?? []);
+  const currentKeys = new Map(savedKeys.map((key) => [key.id, key]));
+  const sameEndpoint = current?.baseUrl === input.baseUrl;
+  const legacyBalance = parseBalance(current?.balance);
   const usedIds = new Set<string>();
-  const nextKeys = keys.map(({ id, secret, ...settings }) => {
+  const nextKeys = keys.map(({ id, secret, balance, ...settings }, index) => {
     const existing = id ? currentKeys.get(id) : undefined;
     if (id && (!existing || usedIds.has(id))) {
       throw new ProviderError("密钥已变更，请刷新后重试。", 409);
@@ -54,23 +61,29 @@ export function providerData(input: ProviderInput, current?: KeyProvider) {
     if (!secret && current && new URL(input.baseUrl).origin !== new URL(current.baseUrl).origin) {
       throw new ProviderError("更换接口域名后，请重新输入密钥。");
     }
-    const nextSecret = secret ?? existing;
+    const nextSecret = secret ?? existing?.secret;
     if (!nextSecret) throw new ProviderError("请输入 API Key。");
     const keyId = id ?? randomUUID();
     usedIds.add(keyId);
-    return { id: keyId, secret: nextSecret, ...settings };
+    const previousBalance = sameEndpoint && existing?.secret === nextSecret
+      ? existing.balance ?? (id === savedKeys[0]?.id ? legacyBalance : null)
+      : null;
+    const snapshot = balance === undefined
+      ? (index === 0 && input.balance !== undefined ? input.balance : previousBalance)
+      : balance;
+    return { id: keyId, secret: nextSecret, ...settings, ...(snapshot && { balance: snapshot }) };
   });
   if (new Set(nextKeys.map((key) => key.secret)).size !== nextKeys.length) throw new ProviderError("同一供应商不能重复添加相同密钥。");
   if (nextKeys.some(({ note }) => note && nextKeys.some(({ secret }) => secret.length >= 8 && note.includes(secret)))) {
     throw new ProviderError("备注不能包含密钥。");
   }
-  const previous = current && current.baseUrl === input.baseUrl && current.protocol === input.protocol &&
-    readProviderKeys(current.credentials)[0]?.secret === nextKeys[0]?.secret ? current : null;
+  const previous = sameEndpoint && current.protocol === input.protocol &&
+    savedKeys[0]?.secret === nextKeys[0]?.secret ? current : null;
   return {
     ...data,
     credentials: nextKeys,
     modelCatalog: input.modelCatalog ?? parseCatalog(previous?.modelCatalog),
-    balance: (input.balance === undefined ? parseBalance(previous?.balance) : input.balance) ?? {},
+    balance: nextKeys[0]?.balance ?? {},
     detectedModels: input.detectedModels ?? readProviderModels(previous?.detectedModels ?? []),
     modelTests: input.modelTests ?? parseModelTests(previous?.modelTests ?? []),
   };
@@ -132,7 +145,13 @@ export async function createProvider(ownerId: string, input: ProviderInput, copy
       throw new ProviderError("原供应商已变更，请刷新后重新复制。", 409);
     }
     // Resolve masked keys against the source using the same origin checks as edits.
-    const data = providerData({ ...input, balance: input.balance ?? null, modelTests: input.modelTests ?? [] }, source);
+    const data = providerData({
+      ...input,
+      keys: input.keys.map((key, index) => ({
+        ...key, balance: key.balance === undefined ? (index === 0 ? input.balance ?? null : null) : key.balance,
+      })),
+      modelTests: input.modelTests ?? [],
+    }, source);
     const credentials = data.credentials.map((key) => ({ ...key, id: randomUUID() }));
     return toProviderSummary(await tx.keyProvider.create({ data: { ...data, ownerId, credentials } }));
   });
@@ -158,7 +177,7 @@ export async function updateProvider(
   ownerId: string,
   id: string,
   updatedAt: Date,
-  change: { input: ProviderInput } | { enabled: boolean } | { delete: true },
+  change: { input: ProviderInput } | { enabled: boolean } | { delete: true } | { refreshBalance: AbortSignal },
 ) {
   if ("delete" in change) {
     return prisma.$transaction(async (tx) => {
@@ -195,11 +214,20 @@ export async function updateProvider(
     throw new ProviderError("请先编辑供应商并补充密钥。");
   }
 
-  const nextUpdatedAt = new Date(Math.max(Date.now(), updatedAt.getTime() + 1));
-  const data = "input" in change
-    ? providerData(change.input, current)
-    : change;
+  let data: Prisma.KeyProviderUpdateInput;
+  if ("input" in change) {
+    data = providerData(change.input, current);
+  } else if ("refreshBalance" in change) {
+    const [primary, ...otherKeys] = readProviderKeys(current.credentials);
+    if (!primary) throw new ProviderError("请先为供应商配置密钥。");
+    const balance = await readBalance(current.baseUrl, primary.secret, change.refreshBalance);
+    if (change.refreshBalance.aborted) throw new ProviderError("余额查询已取消。", 504);
+    data = { credentials: [{ ...primary, balance }, ...otherKeys], balance };
+  } else {
+    data = change;
+  }
 
+  const nextUpdatedAt = new Date(Math.max(Date.now(), updatedAt.getTime() + 1));
   try {
     const provider = await prisma.keyProvider.update({
       where: { ...where, updatedAt },

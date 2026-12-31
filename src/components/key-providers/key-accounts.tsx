@@ -1,17 +1,18 @@
 import { useState, type RefObject } from "react";
-import { CheckIcon, CirclePlusIcon, CopyIcon, PencilIcon, XIcon } from "lucide-react";
+import { CheckIcon, CirclePlusIcon, CopyIcon, PencilIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { maxProviderKeys, type KeySettings, type ProviderSummary } from "@/features/key-providers/types";
 import { cn } from "@/lib/utils";
+import { balanceText, balanceTitle } from "./balance-label";
 import { Field } from "./provider-field";
 import { messageFor, providerRequest } from "./use-provider-manager";
 
 export type KeyRow = KeySettings & { rowId: string; id?: string; masked?: string; value: string };
 
 export function keyInput(row: KeyRow) {
-  const { id, note, enabled, concurrency, manualBalance, spendLimit, spendPeriod } = row;
-  return { id, secret: row.value.trim() || undefined, note, enabled, concurrency, manualBalance, spendLimit, spendPeriod };
+  const { id, note, enabled, concurrency, manualBalance, balance, spendLimit, spendPeriod } = row;
+  return { id, secret: row.value.trim() || undefined, note, enabled, concurrency, manualBalance, balance, spendLimit, spendPeriod };
 }
 
 type Props = {
@@ -19,9 +20,11 @@ type Props = {
   provider: ProviderSummary | null;
   copying: boolean;
   sameOrigin: boolean;
+  sameEndpoint: boolean;
   disabled: boolean;
   focusRef: RefObject<HTMLInputElement | null>;
   change: (rows: KeyRow[]) => void;
+  onBalance: (row: KeyRow) => void;
   report: (message: string, error?: boolean) => void;
 };
 
@@ -78,7 +81,7 @@ function SettingEditor({ row, field, onChange, close, report }: {
 }
 
 function KeyEntry({ row, index, config }: { row: KeyRow; index: number; config: Props }) {
-  const { provider, copying, sameOrigin, disabled, rows, change, focusRef, report } = config;
+  const { provider, copying, sameOrigin, sameEndpoint, disabled, rows, change, focusRef, report, onBalance } = config;
   const [editing, setEditing] = useState(false);
   const [visible, setVisible] = useState(false);
   const [setting, setSetting] = useState<Setting>();
@@ -91,6 +94,11 @@ function KeyEntry({ row, index, config }: { row: KeyRow; index: number; config: 
     ? row.masked + (copying ? " · 沿用 " + provider?.name + " 的密钥，或粘贴新的" : " · 粘贴新密钥以替换")
     : "接口域名已更换，请输入新密钥");
   const patch = (fields: Partial<KeyRow>) => change(rows.map((item) => item === row ? { ...item, ...fields } : item));
+  function replaceValue(value: string) {
+    if (value.trim() === row.value.trim()) return patch({ value });
+    const saved = sameEndpoint && !copying && !value.trim() && provider?.keys.find((key) => key.id === row.id);
+    patch({ value, balance: saved ? saved.balance : null });
+  }
   const promote = () => change([{ ...row, enabled: true }, ...others]);
   function removeOrDisable(remove: boolean) {
     if (index === 0 && !several && !remove) return report("至少保留一个使用中的密钥，或关闭整个供应商。", true);
@@ -113,6 +121,14 @@ function KeyEntry({ row, index, config }: { row: KeyRow; index: number; config: 
       setBusy(false);
     }
   }
+  const onlineBalance = (
+    <Button variant="ghost" className={pill} disabled={disabled || (!row.value.trim() && (!row.id || !sameOrigin))}
+      aria-label={"查询密钥 " + (index + 1) + " 的余额"}
+      aria-description={row.balance ? balanceTitle(row.balance) : undefined}
+      title={row.balance ? balanceTitle(row.balance) : "查询在线余额"} onClick={() => onBalance(row)}>
+      <RefreshCwIcon /><span className="max-w-48 truncate">{row.balance ? balanceText(row.balance, true) : "查余额"}</span>
+    </Button>
+  );
   const input = (
     <div className="flex w-full items-center gap-1">
       <Input ref={index === 0 ? focusRef : undefined} aria-label={isDraft ? "API 密钥" : row.id ? "替换密钥 " + (index + 1) : "新密钥"}
@@ -124,14 +140,14 @@ function KeyEntry({ row, index, config }: { row: KeyRow; index: number; config: 
           if (values.length < 2 || (row.id && !copying)) return;
           event.preventDefault();
           if (others.length + values.length > maxProviderKeys) return report("最多配置 20 个密钥。", true);
-          change([...rows.slice(0, index), { ...row, value: values[0] }, ...values.slice(1).map((value) =>
+          change([...rows.slice(0, index), { ...row, value: values[0], balance: values[0] === row.value.trim() ? row.balance : null }, ...values.slice(1).map((value) =>
             ({ value, rowId: crypto.randomUUID() })), ...rows.slice(index + 1)]);
         }}
-        onChange={(event) => patch({ value: event.target.value })} />
+        onChange={(event) => replaceValue(event.target.value)} />
       <Button size="xs" variant="ghost" disabled={disabled} className="text-muted-foreground" onClick={() => setVisible(!visible)}>
         {visible ? "隐藏" : "显示"}
       </Button>
-      {editing && <Button variant="ghost" size="xs" disabled={disabled} onClick={() => { patch({ value: "" }); setEditing(false); setVisible(false); }}>取消</Button>}
+      {editing && <Button variant="ghost" size="xs" disabled={disabled} onClick={() => { replaceValue(""); setEditing(false); setVisible(false); }}>取消</Button>}
       {rows.length > 1 && !editing && (isDraft || !row.id) && <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={"移除密钥 " + (index + 1)}
         onClick={() => removeOrDisable(true)}><XIcon /></Button>}
     </div>
@@ -139,8 +155,11 @@ function KeyEntry({ row, index, config }: { row: KeyRow; index: number; config: 
   if (isDraft || !row.id) return (
     <div className={cn("space-y-1.5", !isDraft && "px-2.5 py-2")}>
       {input}
-      <Input aria-label={"密钥备注 " + (index + 1)} placeholder="名称（可选），例如团队" disabled={disabled}
-        maxLength={80} value={row.note ?? ""} onChange={(event) => patch({ note: event.target.value })} />
+      <div className="flex items-center gap-1">
+        <Input aria-label={"密钥备注 " + (index + 1)} placeholder="名称（可选），例如团队" disabled={disabled}
+          maxLength={80} value={row.note ?? ""} onChange={(event) => patch({ note: event.target.value })} />
+        {onlineBalance}
+      </div>
     </div>
   );
   return (
@@ -159,8 +178,9 @@ function KeyEntry({ row, index, config }: { row: KeyRow; index: number; config: 
       <Button variant="ghost" className={pill} disabled={disabled} onClick={() => setSetting("concurrency")}>
         {row.concurrency ? "并发 " + row.concurrency : "并发不限"}
       </Button>
+      {onlineBalance}
       <Button variant="ghost" className={pill} disabled={disabled} onClick={() => setSetting("manualBalance")}>
-        {row.manualBalance === undefined ? "设置余额" : "$" + row.manualBalance}
+        {row.manualBalance === undefined ? "手动余额" : "手动 $" + row.manualBalance}
       </Button>
       <Button variant="ghost" className={pill} disabled={disabled} onClick={() => setSetting("spendLimit")}>
         {row.spendLimit ? periods[row.spendPeriod ?? "total"] + " $" + row.spendLimit : "无消费上限"}

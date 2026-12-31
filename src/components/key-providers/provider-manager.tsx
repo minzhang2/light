@@ -20,6 +20,7 @@ import { ProviderDragHandle } from "./provider-drag-handle";
 import { cn } from "@/lib/utils";
 import { ProviderEditor } from "./provider-editor";
 import { BackupImporter } from "./backup-importer";
+import { balanceText, balanceTitle } from "./balance-label";
 import { useProviderManager } from "./use-provider-manager";
 import { useToast } from "@/components/ui/toast";
 
@@ -27,7 +28,7 @@ const listStyle = "overflow-hidden rounded-xl border border-[#e3e3e9] bg-card da
 const closedListKey = "keyProviders_closedOpen";
 
 export function ProviderManager() {
-  const { list, loading, loadError, busy, reload, save, toggle, remove, clearAll, reorder } = useProviderManager();
+  const { list, loading, loadError, busy, reload, save, toggle, remove, clearAll, reorder, refreshBalance, refreshing } = useProviderManager();
   const { toast } = useToast();
   const [query, setQuery] = useState("");
   const [importing, setImporting] = useState(false);
@@ -98,6 +99,7 @@ export function ProviderManager() {
         {providers.map((provider) => (
           <ProviderRow key={provider.id} provider={provider} disabled={Boolean(busy) || loading}
             pinned={list?.pinned.includes(provider.id) ?? false} onMove={reorder}
+            refreshing={refreshing === provider.id} onRefreshBalance={() => void refreshBalance(provider)}
             onRemove={() => setPendingRemoval(provider)}
             onEdit={() => setEditing(provider)} onToggle={(value) => void toggle(provider, value)} />
         ))}
@@ -240,11 +242,13 @@ export function ProviderManager() {
   );
 }
 
-function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, onMove }: {
+function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, onMove, refreshing, onRefreshBalance }: {
   provider: ProviderSummary;
   pinned: boolean;
   onMove: (change: OrderChange) => void;
   disabled: boolean;
+  refreshing: boolean;
+  onRefreshBalance: () => void;
   onEdit: () => void;
   onRemove: () => void;
   onToggle: (value: boolean) => void;
@@ -256,8 +260,10 @@ function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, o
     !passed ? "测试失败" : passed < results.length ? "部分通过" : "测试通过";
   const keyCount = keys.length + " 个密钥";
   const keyLabel = keys.length === 1 ? keys[0].masked : keyCount;
-  const keyTitle = [keyCount, status, results[0]?.message].filter(Boolean).join(" · ");
   const manualBalance = keys[0]?.manualBalance;
+  const onlineBalance = manualBalance !== undefined && balance?.kind === "usage" ? null : balance;
+  const displayedBalance = onlineBalance ? balanceText(onlineBalance) : manualBalance === undefined ? null : "手动 $" + manualBalance;
+  const keyTitle = [keyCount, status, results[0]?.message].filter(Boolean).join(" · ");
   const host = new URL(provider.baseUrl).host;
   const dot = status && (
     <span className={cn("size-1.5 shrink-0 rounded-full", !keys.length
@@ -268,7 +274,8 @@ function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, o
   return (
     <li data-provider-id={provider.id} data-pinned={pinned} data-enabled={enabled}
       className="group/row relative data-[dragging]:opacity-45 data-[drop=before]:shadow-[inset_0_2px_#5145e5] data-[drop=after]:shadow-[inset_0_-2px_#5145e5]">
-      <Button variant="ghost" aria-label={`编辑 ${provider.name}`} aria-description={keyTitle} disabled={disabled} onClick={onEdit}
+      <Button variant="ghost" aria-label={`编辑 ${provider.name}`}
+        aria-description={displayedBalance ? keyTitle + " · " + displayedBalance : keyTitle} disabled={disabled} onClick={onEdit}
         className={cn("h-auto min-h-12 w-full cursor-pointer justify-start gap-2 rounded-none border-0 py-[7px] pr-3 pl-3.5 text-left font-normal text-[#1b1b22] hover:bg-muted/50 focus-visible:ring-inset active:translate-y-0 sm:gap-3 dark:text-foreground",
           !enabled && "text-muted-foreground dark:text-muted-foreground")}>
         <span className="w-[22px] shrink-0" aria-hidden="true" />
@@ -282,9 +289,9 @@ function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, o
           </span>
           <span className="mt-px flex gap-1 text-[11.5px] leading-4 text-[#686872] group-data-[enabled=false]/row:opacity-50 dark:text-muted-foreground">
             <span className="truncate" title={host}>{host}</span>
-            <span>· {models.length} 个模型</span>
-            {manualBalance !== undefined ? <span title="首选密钥手动余额">· ${manualBalance}</span> : balance && <span className="shrink-0" title={balance.source + " · " + new Date(balance.at).toLocaleString("zh-CN")}>
-              · {balance.value}
+            <span className="shrink-0">· {models.length} 个模型</span>
+            {displayedBalance && <span className="truncate" title={onlineBalance ? balanceTitle(onlineBalance) : "首选密钥手动余额"}>
+              · {displayedBalance}
             </span>}
           </span>
         </span>
@@ -293,14 +300,19 @@ function ProviderRow({ provider, disabled, onEdit, onRemove, onToggle, pinned, o
           {dot}
           <span className={cn("truncate", !dot && "pl-3", keys.length === 1 && "font-mono text-[11px]")}>{keyLabel}</span>
         </span>
-        <span className="w-24 shrink-0" aria-hidden="true" />
+        <span className={cn("shrink-0", keys.length ? "w-[7.5rem]" : "w-24")} aria-hidden="true" />
       </Button>
       <ProviderDragHandle id={provider.id} name={provider.name} disabled={disabled} onMove={onMove} onEdit={onEdit} />
       <span className="absolute top-1/2 right-[54px] flex -translate-y-1/2 items-center gap-0.5">
+        {!!keys.length && <Button variant="ghost" size="icon-xs" disabled={disabled} aria-busy={refreshing}
+          aria-label={`刷新 ${provider.name} 的首选密钥余额`} title="刷新首选密钥余额"
+          className="text-muted-foreground" onClick={onRefreshBalance}>
+          <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
+        </Button>}
         <Button variant="ghost" size="icon-xs" disabled={disabled} aria-pressed={pinned}
           aria-label={(pinned ? "取消置顶 " : "置顶 ") + provider.name} title={pinned ? "取消置顶" : "置顶"}
           onClick={() => onMove({ id: provider.id, pinned: !pinned })}
-          className={cn(pinned ? "text-indigo-600 dark:text-indigo-300" : "text-muted-foreground pointer-fine:opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100")}>
+          className={pinned ? "text-indigo-600 dark:text-indigo-300" : "text-muted-foreground"}>
           <PinIcon className={cn("size-3.5", pinned && "fill-current")} />
         </Button>
         <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={`删除 ${provider.name}`}

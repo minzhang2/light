@@ -40,7 +40,7 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
     : [{ rowId: "initial", value: "" }]);
   const [chosen, setModels] = useState(provider?.models);
   const checks = useProviderChecks(provider, setModels);
-  const { protocol, detectedModels, catalog, balance, modelTests, progress, report } = checks;
+  const { protocol, detectedModels, catalog, modelTests, progress, report } = checks;
   const models = chosen ?? (protocol === "anthropic" ? [] : [defaultGptModel]);
   const [primary] = chatModels(models, catalog);
   const disabled = saving || !!progress;
@@ -48,6 +48,7 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
   const origin = endpoint?.protocol === "https:" && !endpoint.username && !endpoint.password ? endpoint : null;
 
   const sameOrigin = !provider || origin?.origin === new URL(provider.baseUrl).origin;
+  const sameEndpoint = endpoint?.href.replace(/\/+$/, "") === provider?.baseUrl;
 
   useEffect(() => {
     if (!copyOf) return;
@@ -58,10 +59,22 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
     return () => cancelAnimationFrame(frame);
   }, [copyOf]);
 
+  function connection(row: KeyRow) {
+    return {
+      baseUrl, protocol, key: { id: row.id, secret: row.value.trim() || undefined },
+      providerId: provider?.id, updatedAt: provider?.updatedAt,
+    };
+  }
+
   function check(mode: Parameters<typeof checks.run>[0], model?: string) {
-    void checks.run(mode, {
-      baseUrl, protocol, key: keyInput(keys[0]), providerId: provider?.id, updatedAt: provider?.updatedAt,
-    }, models, model);
+    void checks.run(mode, connection(keys[0]), models, { model });
+  }
+
+  function checkBalance(row: KeyRow) {
+    void checks.run("balance", connection(row), [], {
+      onBalance: (balance) => setKeys((current) => current.map((key) =>
+        key.rowId === row.rowId ? { ...key, balance } : key)),
+    });
   }
 
   function duplicate() {
@@ -81,7 +94,7 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
     const pending = provider?.keys.length === 0 && !enabled && keys.length === 1 && !keys[0].value.trim();
     if (!pending && keys.some((key) => !key.id && !key.value.trim())) return report("请补全或移除空白密钥。", true);
     onSave({ name, enabled, baseUrl, protocol, keys: pending ? [] : keys.map(keyInput),
-      models, detectedModels, modelCatalog: catalog, balance, modelTests }, copyOf);
+      models, detectedModels, modelCatalog: catalog, modelTests }, copyOf);
   }
 
   return (
@@ -130,7 +143,19 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
               </div>
               <Input aria-label="接口地址" value={baseUrl} placeholder="https://api.example.com/v1"
                 autoComplete="off" spellCheck={false} disabled={disabled} maxLength={512}
-                onChange={(event) => { setBaseUrl(event.target.value); checks.reset(); }} />
+                onChange={(event) => {
+                  const next = event.target.value;
+                  const nextEndpoint = URL.parse(next)?.href.replace(/\/+$/, "");
+                  if (nextEndpoint !== endpoint?.href.replace(/\/+$/, "")) {
+                    const savedKeys = provider?.baseUrl === nextEndpoint && !copyOf ? provider?.keys : undefined;
+                    setKeys((current) => current.map((key) => ({
+                      ...key,
+                      balance: (!key.value.trim() && savedKeys?.find((saved) => saved.id === key.id)?.balance) || null,
+                    })));
+                  }
+                  setBaseUrl(next);
+                  checks.reset();
+                }} />
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button variant="outline" disabled={disabled} onClick={() => check("protocol")}>检测协议</Button>
                 <Input aria-label="试用模型" className="min-w-32 flex-1" value={checks.trial} disabled={disabled}
@@ -143,20 +168,10 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
           </Field>
 
           <KeyAccounts rows={keys} copying={!!copyOf} provider={provider} disabled={disabled}
-            sameOrigin={sameOrigin} focusRef={keyRef} report={report} change={(next) => {
+            sameOrigin={sameOrigin} sameEndpoint={sameEndpoint} focusRef={keyRef} report={report} onBalance={checkBalance} change={(next) => {
               if (keys[0]?.rowId !== next[0]?.rowId || keys[0]?.value !== next[0]?.value) checks.reset();
               setKeys(next);
             }} />
-
-          <Field label="额度">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button variant="outline" disabled={disabled} onClick={() => check("balance")}>查询余额</Button>
-              {balance && <span className="text-xs">{balance.value}</span>}
-              {balance && <span className="text-xs text-muted-foreground">
-                {balance.source} · {new Date(balance.at).toLocaleString("zh-CN")}
-              </span>}
-            </div>
-          </Field>
 
           <ModelPicker models={models} detected={detectedModels} tests={modelTests} disabled={disabled}
             testing={checks.testing} fresh={checks.fresh} onStop={checks.stop}

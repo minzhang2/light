@@ -1,6 +1,6 @@
 import { modelMaker } from "./model-order";
 import {
-  maxProviderKeys, maxProviderModels, modelKinds, type ModelTest, type ProviderInput, type CheckRequest,
+  balanceLabels, maxProviderKeys, maxProviderModels, modelKinds, type ModelTest, type ProviderInput, type CheckRequest,
   type ModelCatalog, type Balance, type ModelKind, type ProviderCopySource, type KeySettings,
 } from "./types";
 
@@ -62,6 +62,7 @@ function parseAccount(item: unknown) {
     settings.enabled = value.enabled;
   }
   const { concurrency, manualBalance, spendLimit, spendPeriod } = value;
+  if (value.balance !== undefined) settings.balance = parseBalance(value.balance);
   if (concurrency !== undefined) {
     if (typeof concurrency !== "number" || !Number.isInteger(concurrency) || concurrency < 0 || concurrency > 1000) {
       throw new ProviderError("并发数须为 0 至 1000 的整数。");
@@ -138,11 +139,22 @@ export function parseCatalog(input: unknown): ModelCatalog {
 
 export function parseBalance(input: unknown): Balance | null {
   if (input == null) return null;
-  const { value, at, source } = readObject(input);
+  const { value, at, source, kind, otherValues } = readObject(input);
   if (value === undefined) return null;
-  if (typeof value !== "string" || !/^(?:[$¥€]?[-\d,.]+(?: credits)?|不限额)$/.test(value) ||
-      value.length > 50 || (source !== "API" && source !== "Magpie")) throw new ProviderError("余额格式无效。");
-  return { value, source, at: timestamp(at) };
+  if (!isBalanceValue(value) || (source !== "API" && source !== "Magpie") ||
+      (kind !== undefined && (typeof kind !== "string" || !Object.hasOwn(balanceLabels, kind))) ||
+      (otherValues !== undefined && (!Array.isArray(otherValues) ||
+        otherValues.length > 5 || !otherValues.every(isBalanceValue)))) throw new ProviderError("余额格式无效。");
+  return {
+    value, source, at: timestamp(at),
+    ...(kind !== undefined && { kind: kind as NonNullable<Balance["kind"]> }),
+    ...(otherValues !== undefined && { otherValues }),
+  };
+}
+
+function isBalanceValue(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 50 &&
+    /^(?:[$¥€]?[-\d,.]+(?: credits| tokens| 次|%)?|不限额)$/.test(value);
 }
 
 export function parseProviderInput(input: unknown): ProviderInput {

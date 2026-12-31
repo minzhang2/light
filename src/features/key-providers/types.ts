@@ -18,13 +18,23 @@ export type ModelDetail = {
 };
 export type ModelCatalog = { entries: ModelDetail[]; at?: string; defaultOnly?: boolean; manualIds?: string[] };
 export type Discovery = { models: string[]; catalog: ModelCatalog };
-export type Balance = { value: string; at: string; source: "Magpie" | "API" };
+export const balanceLabels = {
+  wallet: "账户余额", key: "密钥剩余", subscription: "套餐剩余", usage: "密钥已用",
+};
+export type Balance = {
+  value: string;
+  at: string;
+  source: "Magpie" | "API";
+  kind?: keyof typeof balanceLabels;
+  otherValues?: string[];
+};
 
 export type KeySettings = {
   note?: string;
   enabled?: boolean;
   concurrency?: number;
   manualBalance?: number;
+  balance?: Balance | null;
   spendLimit?: number;
   spendPeriod?: "day" | "month" | "total";
 };
