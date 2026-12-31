@@ -2,10 +2,33 @@ import assert from "node:assert/strict";
 import { createCipheriv, createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import Database from "better-sqlite3";
+import { prependImport, reversedImportOrder } from "./order";
 import { parseBackup } from "./parse";
 import { keysForImport } from "./shared";
 
 const sampleKey = randomBytes(18).toString("hex");
+
+test("imports keep preview order after pins and before existing normal rows", () => {
+  const order = { pinned: ["p"], normal: ["x", "y"] };
+  const rows = ["c", "a", "b"].map((id) => ({ id }));
+  assert.deepEqual(prependImport(order, rows), { pinned: ["p"], normal: ["c", "a", "b", "x", "y"] });
+});
+
+test("Light order recovery requires an exact reverse match and leaves pins untouched", () => {
+  const rows = ["a", "b", "c", "p"].map((id) => ({
+    id, name: "Demo", baseUrl: "https://example.org", protocol: "responses" as const,
+    keys: [{ secret: sampleKey + id }], enabled: true, models: [],
+  }));
+  const backup = { source: "Light" as const, entries: rows.map((input) => ({ input })) };
+  const reversed = { pinned: ["p"], normal: ["c", "b", "a"] };
+  const restored = { pinned: ["p"], normal: ["a", "b", "c"] };
+  assert.deepEqual(reversedImportOrder(backup, rows, reversed), restored);
+  assert.equal(reversedImportOrder(backup, rows, restored), null);
+  assert.equal(reversedImportOrder(backup, rows, { pinned: ["p"], normal: ["b", "c", "a"] }), null);
+  assert.equal(reversedImportOrder(backup, rows.slice(1), reversed), null);
+  assert.equal(reversedImportOrder(backup, [{ ...rows[0], keys: [] }, ...rows.slice(1)], reversed), null);
+});
+
 const settings = JSON.stringify({
   auth: { OPENAI_API_KEY: sampleKey },
   config: [

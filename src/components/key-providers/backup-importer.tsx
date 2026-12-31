@@ -18,6 +18,7 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
   const password = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState<BackupPreview>();
+  const restoring = preview?.canRestoreOrder;
   const [selected, setSelected] = useState(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -59,7 +60,7 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
       const body = new FormData();
       body.set("file", file);
       body.set("password", password.current?.value ?? "");
-      const headers = { "X-Provider-Import": preview ? "confirm" : "preview" };
+      const headers = { "X-Provider-Import": restoring ? "restore-order" : preview ? "confirm" : "preview" };
       const options = { method: "POST", body, headers };
       if (!preview) {
         const result = await providerRequest<BackupPreview>("/import", options);
@@ -69,7 +70,7 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
       }
       for (const id of selected) body.append("selected", id);
       const result = await providerRequest<{ imported: number }>("/import", options);
-      toast({ tone: "success", message: "已导入 " + result.imported + " 个供应商。" });
+      toast({ tone: "success", message: restoring ? "已按备份恢复顺序。" : "已导入 " + result.imported + " 个供应商。" });
       onImported();
     } catch (cause) {
       const message = messageFor(cause);
@@ -86,7 +87,8 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
         <div className="shrink-0 space-y-1 border-b px-5 py-4">
           <AlertDialogTitle>{preview ? preview.source + " · 导入预览" : "导入备份"}</AlertDialogTitle>
           <AlertDialogDescription>
-            {preview ? "仅添加勾选的供应商，已有配置保持不变。缺少密钥的供应商将停用。" :
+            {restoring ? "未置顶的供应商顺序与备份相反。恢复只调整顺序，保留置顶、配置和密钥。" :
+              preview ? "仅添加勾选的供应商，已有配置保持不变。缺少密钥的供应商将停用。" :
               "从 Light、CC Switch 或 Magpie 迁移供应商、接口地址、模型和 API Key。"}
           </AlertDialogDescription>
         </div>
@@ -119,7 +121,8 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
               预览和导入时，文件会交给当前应用服务器解析。确认后只保存所选供应商，原文件与备份密码不入库。
             </p>
           </div>
-          {preview && (
+          {restoring && <p className="text-sm">已匹配备份中的全部供应商，无需重复导入。</p>}
+          {preview && !restoring && (
             <>
               <div className="space-y-1 text-sm">
                 <p className="font-medium">可导入 {preview.items.length} 个 · 已选 {selected.size} 个</p>
@@ -175,10 +178,10 @@ export function BackupImporter({ onClose, onImported }: { onClose: () => void; o
           {preview && <Button variant="ghost" className="mr-auto" disabled={busy}
             onClick={() => { setPreview(undefined); setQuery(""); setError(""); }}>上一步</Button>}
           <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
-          <Button className="bg-[#5145e5] text-white hover:bg-[#473bd3]" disabled={busy || !file || (!!preview && !selected.size)}
+          <Button className="bg-[#5145e5] text-white hover:bg-[#473bd3]" disabled={busy || !file || (!!preview && !restoring && !selected.size)}
             onClick={() => void submit()}>
             {busy && <LoaderCircleIcon className="animate-spin" />}
-            {preview ? "确认导入 " + selected.size + " 个" : "预览备份"}
+            {restoring ? "按备份恢复顺序" : preview ? "确认导入 " + selected.size + " 个" : "预览备份"}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

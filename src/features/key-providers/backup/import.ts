@@ -7,6 +7,7 @@ import { ProviderError } from "../input";
 import { orderKey, readOrder } from "../provider-order";
 import { providerData, readProviderKeys } from "../service";
 import type { BackupPreview, ProviderInput } from "../types";
+import { prependImport, reversedImportOrder } from "./order";
 import { keysForImport, type ParsedBackup } from "./shared";
 
 type Existing = { protocol: string; baseUrl: string; credentials: Prisma.JsonValue };
@@ -52,19 +53,35 @@ function planImport(backup: ParsedBackup, existing: Existing[]) {
   return { preview, inputs };
 }
 
-export async function importBackup(ownerId: string, backup: ParsedBackup, selection?: string[]) {
+export async function importBackup(ownerId: string, backup: ParsedBackup, selection?: string[] | "restore-order") {
+  const key = orderKey(ownerId);
   const query = {
     where: { ownerId, deletedAt: null },
-    select: { protocol: true, baseUrl: true, credentials: true },
-  };
+    select: { id: true, name: true, protocol: true, baseUrl: true, credentials: true },
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+  } satisfies Prisma.KeyProviderFindManyArgs;
+  function restore(rows: (Existing & { id: string; name: string })[], value: string) {
+    const order = readOrder(rows.map(({ id }) => id), value);
+    return reversedImportOrder(backup, rows.map((row) => ({ ...row, keys: readProviderKeys(row.credentials) })), order);
+  }
   if (!selection) {
     const existing = await prisma.keyProvider.findMany(query);
-    return planImport(backup, existing).preview;
+    const { preview } = planImport(backup, existing);
+    if (!preview.items.length && backup.source === "Light") {
+      const config = await prisma.appConfig.findUnique({ where: { key } });
+      if (config && restore(existing, config.value)) preview.canRestoreOrder = true;
+    }
+    return preview;
   }
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.keyProvider.findMany({
-      ...query, select: { ...query.select, id: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    });
+    const existing = await tx.keyProvider.findMany(query);
+    const config = await tx.appConfig.findUnique({ where: { key } });
+    if (selection === "restore-order") {
+      const restored = config && restore(existing, config.value);
+      if (!restored) throw new ProviderError("供应商或顺序已变更，请重新预览。", 409);
+      await tx.appConfig.update({ where: { key }, data: { value: JSON.stringify(restored) } });
+      return { imported: 0, restored: restored.normal.length };
+    }
     const { inputs } = planImport(backup, existing);
     const selected = new Set(selection);
     const data = Array.from(inputs).filter(([id]) => selected.has(id))
@@ -72,11 +89,8 @@ export async function importBackup(ownerId: string, backup: ParsedBackup, select
     if (data.length !== selection.length) throw new ProviderError("供应商列表已变更，请重新预览。", 409);
     const result = await tx.keyProvider.createMany({ data });
     // Same-batch rows share createdAt. Store the preview order explicitly.
-    const key = orderKey(ownerId);
-    const config = await tx.appConfig.findUnique({ where: { key } });
     const order = readOrder(existing.map(({ id }) => id), config?.value);
-    order.normal.unshift(...data.map(({ id }) => id).reverse());
-    const value = JSON.stringify(order);
+    const value = JSON.stringify(prependImport(order, data));
     await tx.appConfig.upsert({ where: { key }, create: { key, value }, update: { value } });
     return { imported: result.count };
   }, { isolationLevel: "Serializable", timeout: 15000 });
