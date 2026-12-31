@@ -4,7 +4,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUpIcon,
   CircleAlertIcon,
-  ImageIcon,
   MessageCircleIcon,
   PaperclipIcon,
   RefreshCwIcon,
@@ -75,6 +74,7 @@ export function ChatPlayground({
   const imageMode = selectedKey?.imageModels.includes(selectedModel);
   const editOnly = selectedKey?.editModels.includes(selectedModel) ?? false;
   const canSubmit = !isDeletingMessage && (Boolean(input.trim()) || pendingFiles.length > 0);
+  const showStop = isSending && !canSubmit;
   const retryableMessageIds = getRetryableUserMessageIds(messages);
   const deleteTargetMessage = deleteTargetMessageId
     ? messages.find((message) => message.id === deleteTargetMessageId) ?? null
@@ -97,7 +97,7 @@ export function ChatPlayground({
   }, [scrollPosition]);
 
   function selectModel(key: ChatKeyOption, model: string) {
-    update({ selectedKeyId: key.id, selectedModel: model, textOnly: false });
+    update({ selectedKeyId: key.id, selectedModel: model });
     try {
       localStorage.setItem(STORAGE_KEY_ID, key.id);
       localStorage.setItem(STORAGE_MODEL, model);
@@ -136,7 +136,7 @@ export function ChatPlayground({
       keyId: selectedKey.id,
       model: selectedModel,
       sendingImage: Boolean(imageMode),
-      autoImage: !imageMode && !session.textOnly,
+      autoImage: !imageMode,
       retryMessageId: retry?.id,
     });
     if (!retry && fileInputRef.current) fileInputRef.current.value = "";
@@ -317,21 +317,6 @@ export function ChatPlayground({
                 : "输入消息，Enter 发送，Shift + Enter 换行"}
               className="min-h-16 resize-none border-0 bg-transparent px-5 pt-4 pb-2 text-base shadow-none focus-visible:border-transparent focus-visible:ring-0 md:text-sm dark:bg-transparent"
             />
-            {!imageMode && (
-              <div className="flex px-4 pb-1">
-                <Button
-                  type="button"
-                  variant={session.textOnly ? "secondary" : "ghost"}
-                  size="xs"
-                  aria-label="自动使用图片工具"
-                  aria-pressed={!session.textOnly}
-                  onClick={() => update({ textOnly: !session.textOnly })}
-                >
-                  <ImageIcon aria-hidden />
-                  {session.textOnly ? "本条仅用对话" : "自动使用图片工具"}
-                </Button>
-              </div>
-            )}
             <div className="flex items-center gap-0.5 overflow-hidden px-2 pb-2 sm:gap-1.5 sm:px-4">
               <Input
                 ref={fileInputRef}
@@ -353,29 +338,18 @@ export function ChatPlayground({
               </Button>
               <ChatModelMenu keys={keys} selectedKey={selectedKey} selectedModel={selectedModel}
                 disabled={isDeletingMessage} onSelect={selectModel} />
-              <div className="ml-auto flex shrink-0 items-center gap-2">
-                {isSending && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    className="size-10 rounded-full"
-                    aria-label="停止当前回复"
-                    onClick={() => request?.abort()}
-                  >
-                    <SquareIcon className="size-4 fill-current" />
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  onClick={() => submitMessage()}
-                  disabled={!canSubmit}
-                  className="size-10 rounded-full text-primary-foreground shadow-none disabled:bg-neutral-300 disabled:text-white disabled:opacity-100"
-                  aria-label={isSending || queue.length ? "发送并排队" : "发送消息"}
-                >
-                  <ArrowUpIcon className="size-5 stroke-[2.5]" />
-                </Button>
-              </div>
+              <Button
+                type="button"
+                size="icon"
+                onClick={showStop ? () => request?.abort() : () => submitMessage()}
+                disabled={!showStop && !canSubmit}
+                className="ml-auto size-10 rounded-full text-primary-foreground shadow-none disabled:bg-neutral-300 disabled:text-white disabled:opacity-100"
+                aria-label={showStop ? "停止当前回复" : isSending || queue.length ? "发送并排队" : "发送消息"}
+              >
+                {showStop
+                  ? <SquareIcon className="size-4 fill-current" />
+                  : <ArrowUpIcon className="size-5 stroke-[2.5]" />}
+              </Button>
             </div>
           </div>
         </div>
