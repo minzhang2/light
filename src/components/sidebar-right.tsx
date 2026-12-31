@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { ChineseDatePicker } from "@/components/chinese-date-picker"
+import dynamic from "next/dynamic"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useDashboardMobileAside } from "@/components/dashboard-mobile-aside"
 import { NavUser, NavUserPanel } from "@/components/nav-user"
 import { cn } from "@/lib/utils"
@@ -20,7 +21,17 @@ import {
 const RIGHT_SIDEBAR_WIDTH = "16rem"
 const RIGHT_SIDEBAR_WIDTH_MOBILE = "min(24rem, calc(100vw - 1rem))"
 
-function SidebarCalendarSection({ userEmail }: { userEmail: string }) {
+const ChineseDatePicker = dynamic(
+  async () => (await import("@/components/chinese-date-picker")).ChineseDatePicker,
+  { loading: () => <Skeleton className="h-[17rem] w-full" aria-label="正在加载日历" /> }
+)
+
+function SidebarCalendarSection({ userEmail, open }: { userEmail: string; open: boolean }) {
+  // Keep the selected day and unfinished edits when the desktop panel slides away.
+  const [opened, setOpened] = React.useState(open)
+  if (!opened && !open) return null
+  if (!opened) setOpened(true)
+
   return (
     <div className="px-3 py-3">
       <ChineseDatePicker userEmail={userEmail} />
@@ -56,7 +67,7 @@ export function SidebarRight({
               <NavUserPanel user={user} />
             </SidebarHeader>
             <SidebarContent className="gap-0">
-              <SidebarCalendarSection userEmail={user.email} />
+              <SidebarCalendarSection userEmail={user.email} open={openMobile} />
             </SidebarContent>
           </div>
         </SheetContent>
@@ -99,7 +110,7 @@ export function SidebarRight({
             <NavUser user={user} />
           </SidebarHeader>
           <SidebarContent className="gap-0">
-            <SidebarCalendarSection userEmail={user.email} />
+            <SidebarCalendarSection userEmail={user.email} open={open} />
           </SidebarContent>
         </div>
       </div>
