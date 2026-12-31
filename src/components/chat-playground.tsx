@@ -97,7 +97,7 @@ export function ChatPlayground({
   }, [scrollPosition]);
 
   function selectModel(key: ChatKeyOption, model: string) {
-    update({ selectedKeyId: key.id, selectedModel: model });
+    update({ selectedKeyId: key.id, selectedModel: model, modelSavePending: true });
     try {
       localStorage.setItem(STORAGE_KEY_ID, key.id);
       localStorage.setItem(STORAGE_MODEL, model);

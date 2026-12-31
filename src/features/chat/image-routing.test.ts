@@ -88,6 +88,8 @@ test("image attachments, output sources, and text history are isolated", () => {
   const image = { role: "assistant" as const, content: imagePrefix + "data:image/png;base64,AAAA" };
   const message = { role: "user" as const, content: "hello" };
   assert.equal(imageSource({ ...image, content: imagePrefix + "javascript:alert(1)" }), null);
+  assert.equal(imageSource({ ...image, content: imagePrefix + "/api/chat/images/123e4567-e89b-12d3-a456-426614174000" }), "/api/chat/images/123e4567-e89b-12d3-a456-426614174000");
+  assert.equal(imageSource({ ...image, content: imagePrefix + "/api/chat/images/not-a-uuid" }), null);
   assert.equal(imageSource({ ...image, role: "user" }), null);
   assert.deepEqual(normalizeChatMessages([image, message]), [message]);
 });

@@ -9,6 +9,7 @@ import {
 import type { ChatAttachmentInput, ChatMessageInput } from "@/features/chat/types";
 import { ProviderError } from "@/features/key-providers/input";
 import { getSessionOrNull } from "@/lib/auth/require-session";
+import { storeGeneratedImage } from "@/lib/r2";
 
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_SIZE = 20 * 1024 * 1024;
@@ -160,11 +161,13 @@ export async function POST(request: Request) {
     });
 
     request.signal.throwIfAborted();
+    const storedContent = await storeGeneratedImage(session.user.id, result.content);
+    const storedResult = { ...result, content: storedContent };
     if (sessionId) {
-      await appendChatMessage(sessionId, session.user.id, { role: "assistant", content: result.content });
+      await appendChatMessage(sessionId, session.user.id, { role: "assistant", content: storedContent });
     }
 
-    return NextResponse.json({ message: imageSource({ role: "assistant", content: result.content }) ? "图片已生成" : result.content, result });
+    return NextResponse.json({ message: imageSource({ role: "assistant", content: storedContent }) ? "图片已生成" : storedContent, result: storedResult });
   } catch (error) {
     if (request.signal.aborted) {
       return new Response(null, { status: 499 });

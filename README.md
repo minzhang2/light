@@ -40,6 +40,19 @@ To push providers from SQLite to PostgreSQL, apply the updated PostgreSQL schema
 
 Sync pushes additions, edits, credentials, model lists, test results, and deletions. Repeating a push keeps records that are already up to date or newer on the remote database. Treat both databases as sensitive. Keep local databases containing real credentials out of commits.
 
+#### Cloudflare R2 image storage
+
+Create an R2 bucket, then create an R2 S3 API token scoped to that bucket with **Object Read & Write** permission. Add these server-side environment variables to local `.env` and the Vercel project's Production and Preview environments:
+
+```dotenv
+R2_ACCOUNT_ID="Cloudflare account ID"
+R2_ACCESS_KEY_ID="R2 token access key ID"
+R2_SECRET_ACCESS_KEY="R2 token secret access key"
+R2_BUCKET_NAME="bucket name"
+```
+
+R2 uses the private bucket through Cloudflare's S3-compatible endpoint. Generated PNG, JPEG, and WebP images are stored under per-user object keys. Chat history keeps a protected application URL, and signed-in users can view their own images and use them as references for later image edits. Existing chat images remain available. Leave all four variables unset to keep using the existing database-backed image storage. Never add the access keys to client-side variables or commit them.
+
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.

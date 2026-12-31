@@ -2,6 +2,8 @@
 
 import { createRef, useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useSearchParams } from "next/navigation";
+import { useToast } from "@/components/ui/toast";
+import { updateSessionModel } from "./api";
 import type { ChatKeyOption, ChatSessionDetail } from "@/features/chat/types";
 import type { ChatMessage, QueuedChatTurn } from "./types";
 import { prepareChatTurn, sendQueuedTurn } from "./handlers";
@@ -13,6 +15,7 @@ export type ChatState = {
   messages: ChatMessage[];
   selectedKeyId: string | null;
   selectedModel: string;
+  modelSavePending: boolean;
   input: string;
   sendingImage?: boolean;
   pendingFiles: File[];
@@ -30,6 +33,7 @@ function createState(keys: ChatKeyOption[], localId: string, detail?: ChatSessio
     messages: detail?.messages ?? [],
     selectedKeyId,
     selectedModel: getInitialModel(keys, selectedKeyId, detail),
+    modelSavePending: false,
     input: "",
     pendingFiles: [],
     request: null,
@@ -52,6 +56,7 @@ function activate(session: ChatState, sessions: ChatState[]) {
   let remaining = maxRecentSessions - 1;
   return [session, ...sessions.filter((item) => {
     if (item.localId === session.localId) return false;
+    if (item.sessionId && item.modelSavePending) return true;
     if (item.request || item.queue.length || item.isDeletingMessage || item.input || item.pendingFiles.length) return true;
     return remaining-- > 0;
   })];
@@ -137,6 +142,31 @@ export function useChatSessions(
     updateSession(activeKey, patch);
   }, [activeKey, updateSession]);
 
+  const { toast } = useToast();
+  const savingModels = useRef(new Set<string>());
+  useEffect(() => {
+    // Serialize writes per conversation, even when its composer has unmounted.
+    async function save(localId: string, sessionId: string, keyId: string, model: string) {
+      savingModels.current.add(localId);
+      try {
+        await updateSessionModel(sessionId, keyId, model);
+      } catch (error) {
+        toast({ tone: "error", message: error instanceof Error ? error.message : "保存会话模型失败。" });
+      } finally {
+        savingModels.current.delete(localId);
+        updateSession(localId, (item) => ({
+          modelSavePending: item.selectedKeyId !== keyId || item.selectedModel !== model,
+        }));
+      }
+    }
+
+    for (const { localId, sessionId, selectedKeyId, selectedModel, modelSavePending } of sessions) {
+      if (modelSavePending && sessionId && selectedKeyId && !savingModels.current.has(localId)) {
+        void save(localId, sessionId, selectedKeyId, selectedModel);
+      }
+    }
+  }, [sessions, toast, updateSession]);
+
   const enqueue = useCallback((turn: QueuedChatTurn) => {
     setSessions((current) => current.map((item) => {
       if (item.localId !== activeKey || item.isDeletingMessage) return item;
@@ -178,7 +208,10 @@ export function useChatSessions(
         const reply = await sendQueuedTurn({
           turn, prepared, sessionId: session.sessionId, signal: controller.signal,
           onCreated(id) {
-            updateSession(localId, { sessionId: id });
+            updateSession(localId, (item) => ({
+              sessionId: id,
+              modelSavePending: item.selectedKeyId !== turn.keyId || item.selectedModel !== turn.model,
+            }));
             if (activeKeyRef.current === localId) updateUrl(id);
             refreshHistory();
           },

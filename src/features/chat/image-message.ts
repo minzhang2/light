@@ -37,6 +37,7 @@ export function imageSource(message: Pick<ChatHistoryMessage, "role" | "content"
   if (message.role !== "assistant" || !message.content.startsWith(imagePrefix)) return null;
   const source = message.content.slice(imagePrefix.length);
   if (imageTypes.some((mime) => source.startsWith("data:" + mime + ";base64,"))) return source;
+  if (/^\/api\/chat\/images\/[0-9a-f-]{36}$/i.test(source)) return source;
   if (source.length <= 8192 && source.startsWith("https://") && URL.canParse(source)) {
     const url = new URL(source);
     if (!url.username && !url.password) return url.href;

@@ -658,6 +658,25 @@ export async function renameChatSession(id: string, userId: string, title: strin
   await prisma.chatSession.update({ where: { id, userId }, data: { title } });
 }
 
+export async function updateChatSessionModel(
+  id: string,
+  userId: string,
+  keyId: string,
+  model: string,
+): Promise<void> {
+  const provider = await prisma.keyProvider.findUnique({
+    where: { id: keyId, ownerId: userId, deletedAt: null, enabled: true },
+    select: { models: true, modelCatalog: true, protocol: true },
+  });
+  if (!provider) throw new ProviderError("供应商不可用，请重新选择。", 400);
+
+  const options = composerModels(readProviderModels(provider.models), parseCatalog(provider.modelCatalog), provider.protocol);
+  if (!options.models.includes(model)) throw new ProviderError("所选模型不可用，请重新选择。", 400);
+
+  const { count } = await prisma.chatSession.updateMany({ where: { id, userId }, data: { keyId, model } });
+  if (!count) throw new ProviderError("会话不存在。", 404);
+}
+
 export async function deleteChatSession(id: string, userId: string): Promise<void> {
   await prisma.chatSession.delete({ where: { id, userId } });
 }

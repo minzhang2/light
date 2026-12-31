@@ -90,6 +90,25 @@ export async function updateSessionMessages(
   }
 }
 
+export async function updateSessionModel(sessionId: string, keyId: string, model: string) {
+  try {
+    const response = await fetch(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keyId, model }),
+      keepalive: true,
+    });
+    if (response.ok) return;
+    const payload = await response.json() as { message?: string };
+    throw new Error(payload.message || "保存会话模型失败。");
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof SyntaxError) {
+      throw new Error("保存会话模型失败，请检查网络后重新选择。");
+    }
+    throw error;
+  }
+}
+
 export async function deleteMessage(
   sessionId: string,
   messageId: string,
