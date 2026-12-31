@@ -15,14 +15,14 @@ export default async function DashboardChatPage({
 }: {
   searchParams: Promise<{ session?: string }>;
 }) {
-  const session = await requireSession();
-  const { session: sessionId } = await searchParams;
-
-  const chatKeys = await listChatKeyOptions(session.user.id);
-
-  const initialSession = sessionId
-    ? await getChatSession(sessionId, session.user.id)
-    : null;
+  const [session, { session: sessionId }] = await Promise.all([
+    requireSession(),
+    searchParams,
+  ]);
+  const [chatKeys, initialSession] = await Promise.all([
+    listChatKeyOptions(session.user.id),
+    sessionId ? getChatSession(sessionId, session.user.id) : Promise.resolve(null),
+  ]);
 
   return (
     <div className="flex h-dvh min-h-0 flex-col overflow-hidden">

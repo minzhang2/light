@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   defaultGptModel, providerProtocols, type ProviderCopySource, type ProviderInput, type ProviderProtocol, type ProviderSummary,
 } from "@/features/key-providers/types";
-import { chatModels } from "@/features/key-providers/models";
+import { ProtocolResults } from "./protocol-results";
 import { cn } from "@/lib/utils";
 import { KeyAccounts, keyInput, type KeyRow } from "./key-accounts";
 import { Field } from "./provider-field";
@@ -42,7 +42,6 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
   const checks = useProviderChecks(provider, setModels);
   const { protocol, detectedModels, catalog, modelTests, progress, report } = checks;
   const models = chosen ?? (protocol === "anthropic" ? [] : [defaultGptModel]);
-  const [primary] = chatModels(models, catalog);
   const disabled = saving || !!progress;
   const endpoint = URL.parse(baseUrl);
   const origin = endpoint?.protocol === "https:" && !endpoint.username && !endpoint.password ? endpoint : null;
@@ -58,6 +57,18 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
     });
     return () => cancelAnimationFrame(frame);
   }, [copyOf]);
+
+  function updateAddress(next: string) {
+    const nextEndpoint = URL.parse(next)?.href.replace(/\/+$/, "");
+    if (nextEndpoint !== endpoint?.href.replace(/\/+$/, "")) {
+      const savedKeys = provider?.baseUrl === nextEndpoint && !copyOf ? provider?.keys : undefined;
+      setKeys((current) => current.map((key) => ({
+        ...key,
+        balance: (!key.value.trim() && savedKeys?.find((saved) => saved.id === key.id)?.balance) || null,
+      })));
+    }
+    setBaseUrl(next);
+  }
 
   function connection(row: KeyRow) {
     return {
@@ -144,32 +155,32 @@ export function ProviderEditor({ provider, saving, onSave, onClose, onRemove }: 
               <Input aria-label="接口地址" value={baseUrl} placeholder="https://api.example.com/v1"
                 autoComplete="off" spellCheck={false} disabled={disabled} maxLength={512}
                 onChange={(event) => {
-                  const next = event.target.value;
-                  const nextEndpoint = URL.parse(next)?.href.replace(/\/+$/, "");
-                  if (nextEndpoint !== endpoint?.href.replace(/\/+$/, "")) {
-                    const savedKeys = provider?.baseUrl === nextEndpoint && !copyOf ? provider?.keys : undefined;
-                    setKeys((current) => current.map((key) => ({
-                      ...key,
-                      balance: (!key.value.trim() && savedKeys?.find((saved) => saved.id === key.id)?.balance) || null,
-                    })));
-                  }
-                  setBaseUrl(next);
+                  updateAddress(event.target.value);
                   checks.reset();
                 }} />
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button variant="outline" disabled={disabled} onClick={() => check("protocol")}>检测协议</Button>
                 <Input aria-label="试用模型" className="min-w-32 flex-1" value={checks.trial} disabled={disabled}
-                  placeholder={primary ? "默认使用 " + primary : "试用模型，留空自动选择"} maxLength={160}
+                  placeholder="试用模型，检测协议时留空自动选择" maxLength={160}
                   onChange={(event) => checks.setTrial(event.target.value)} />
                 <Button variant="outline" disabled={disabled} onClick={() => check("single")}>测试单个模型</Button>
               </div>
-              <p className="text-[11.5px] leading-4 text-muted-foreground">检测和测试可能产生费用。批量测试仅请求对话模型。</p>
+              {checks.probes.length > 0 && <ProtocolResults rows={checks.probes} current={protocol} disabled={disabled}
+                onApply={(row) => {
+                  checks.applyProtocol(row, row.baseUrl !== endpoint?.href.replace(/\/+$/, ""));
+                  updateAddress(row.baseUrl);
+                }} />}
+              <p className="text-[11.5px] leading-4 text-muted-foreground">检测会逐项测试三种协议，可能产生费用。批量测试仅请求对话模型。</p>
             </div>
           </Field>
 
           <KeyAccounts rows={keys} copying={!!copyOf} provider={provider} disabled={disabled}
             sameOrigin={sameOrigin} sameEndpoint={sameEndpoint} focusRef={keyRef} report={report} onBalance={checkBalance} change={(next) => {
-              if (keys[0]?.rowId !== next[0]?.rowId || keys[0]?.value !== next[0]?.value) checks.reset();
+              if (keys[0].rowId !== next[0].rowId) checks.reset();
+              else if (keys[0].value.trim() !== next[0].value.trim()) {
+                if (keys[0].id && !copyOf) checks.changePrimarySecret(!!next[0].value.trim());
+                else checks.reset();
+              }
               setKeys(next);
             }} />
 

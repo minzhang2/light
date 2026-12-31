@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { KeyProvider, Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
+import { maskProviderKey } from "./mask-key";
 import { readBalance } from "./balance";
 import { moveProvider, orderKey, readOrder, type OrderChange } from "./provider-order";
 import { parseBalance, parseCatalog, parseModelTests, ProviderError } from "./input";
@@ -39,7 +40,7 @@ function toProviderSummary(provider: KeyProvider): ProviderSummary {
     keys: keys.map(({ id, secret, note, concurrency, enabled, manualBalance, spendLimit, spendPeriod, balance }, index) => ({
       id, note, concurrency, enabled, manualBalance, spendLimit, spendPeriod,
       balance: parseBalance(balance) ?? (index === 0 ? legacyBalance : null),
-      masked: secret.length >= 12 ? `${secret.slice(0, 4)}…${secret.slice(-4)}` : "••••••••",
+      masked: maskProviderKey(secret),
     })),
     enabled: provider.enabled,
     updatedAt: provider.updatedAt.toISOString(),
